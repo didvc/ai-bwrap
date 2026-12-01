@@ -71,6 +71,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | `--env KEY=VALUE` | Extra environment variable (repeatable). |
 | `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)) or `none`. |
 | `--net-allow ADDR` | With `--net internet`: let one private destination through anyway (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
+| `--net-host-port PORT` | With `--net internet`: forward `PORT` on the sandbox's localhost to the same port on the host's localhost, TCP and UDP (repeatable; `LOW-HIGH` for a range). For a service listening only on the host's `127.0.0.1`, e.g. a database in a local container. |
 | `--no-net` | Same as `--net none`. |
 | `--dry-run` | Print the `bwrap` command that would run, then exit. |
 | `--list` | List available agents. |
@@ -155,6 +156,16 @@ NET_ALLOW+=( 10.0.0.6:8000-8099 )   # a port range: LOW-HIGH, both ends included
 ```
 
 `--net host` or `--no-net` on the command line override `NET_MODE`. An allowed address is open to anything on the given port (or all ports), so keep `NET_ALLOW` narrow.
+
+The host's own localhost is not reachable through `NET_ALLOW`: `127.0.0.1` inside the sandbox is the sandbox's own loopback. To reach a service on the host's localhost, such as a database container published on `127.0.0.1:13306`, forward just that port:
+
+```sh
+ai-bwrap claude --net internet --net-host-port 13306
+# or in the config:
+NET_HOST_PORTS+=( 13306 )
+```
+
+Inside the sandbox, connect to `127.0.0.1:13306`. Use the address, not `localhost`: MySQL and MariaDB clients, for example, take `localhost` to mean their Unix socket. Every other port on the host stays closed.
 
 ## Security notes
 

@@ -201,6 +201,13 @@ Options:
                    anyway (repeatable). ADDR is IP[/LEN][:PORT], IPv6 with a
                    port as [IP]:PORT; a port opens both TCP and UDP. PORT may
                    be a range, LOW-HIGH (e.g. 1024-65535).
+  --net-host-port PORT
+                   With --net internet: forward PORT on the sandbox's
+                   localhost to the same port on the host's localhost, TCP
+                   and UDP (repeatable; LOW-HIGH for a range). For a service
+                   only listening on the host's 127.0.0.1, e.g. a database in
+                   a local container. Connect to 127.0.0.1:PORT, not
+                   "localhost", if the client would use a Unix socket for it.
   --no-net         Same as --net none.
   --dry-run        Print the bwrap command that would run, then exit.
   --list           List available agents and exit.
@@ -216,7 +223,7 @@ Config:
     2. Per-user: \$AI_BWRAP_CONFIG (default ~/.config/ai-bwrap/config.sh).
   Use either to register custom \`agent_<name>\` functions or to extend
   EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS, or to set
-  NET_MODE / NET_ALLOW / NET_BLOCK (see Network).
+  NET_MODE / NET_ALLOW / NET_BLOCK / NET_HOST_PORTS (see Network).
 
 Network:
   --net internet gives the sandbox its own network namespace, connected to the
@@ -227,7 +234,8 @@ Network:
   is directly attached to. Nothing on the host itself is reachable, including
   its localhost. DNS still works: queries go to a pasta forwarder that relays
   them to the host's own resolver. Internal hosts the agent does need (a
-  proxy, a package mirror) go into NET_ALLOW or --net-allow.
+  proxy, a package mirror) go into NET_ALLOW or --net-allow; services on the
+  host's own localhost, port by port, into NET_HOST_PORTS or --net-host-port.
 
   \$AI_BWRAP_OVERLAY_BASE (default ~/.local/share/ai-bwrap) is where --overlay
   keeps its scratch layers. It must live on a real filesystem with user xattr
@@ -258,6 +266,7 @@ SHARE_NET=      # legacy: SHARE_NET=false in a config means NET_MODE=none
 # Networking (see "Network" in --help). Config may override all of these.
 NET_MODE=host       # host | internet | none  (--net / --no-net win over this)
 NET_ALLOW=()        # internet mode: destinations let through despite NET_BLOCK
+NET_HOST_PORTS=()   # internet mode: ports forwarded to the host's localhost
 NET_BLOCK=(         # internet mode: destinations the agent may not reach
     0.0.0.0/8       # "this network"
     10.0.0.0/8      # RFC 1918
@@ -377,6 +386,11 @@ while [[ $# -gt 0 ]]; do
         --net-allow)
             [[ $# -ge 2 ]] || die "--net-allow requires an address argument"
             NET_ALLOW+=("$2")
+            shift 2
+            ;;
+        --net-host-port)
+            [[ $# -ge 2 ]] || die "--net-host-port requires a port argument"
+            NET_HOST_PORTS+=("$2")
             shift 2
             ;;
         --no-net)
@@ -716,7 +730,11 @@ fi
 # pasta itself is told not to open any other path: no inbound port forwards
 # (-t/-u none), no forwards from the sandbox's loopback to the host's (-T/-U
 # none, which would otherwise expose every service on the host's localhost),
-# and no mapping of the gateway address to the host (--no-map-gw).
+# and no mapping of the gateway address to the host (--no-map-gw). The one
+# exception is NET_HOST_PORTS: each listed port is forwarded, TCP and UDP,
+# from the sandbox's loopback to the same port on the host's (-T/-U PORT),
+# and every other port stays closed. The nft filter lets loopback traffic
+# through anyway, so these need no rule of their own.
 #
 # The filter only sees the destination address, so it is about what the agent
 # can connect to, not what it can resolve: internal names still resolve,
@@ -725,13 +743,26 @@ fi
 
 NET_PREFIX=()
 
+# Validate a port or a LOW-HIGH range and print it normalised: decimal (10#,
+# so a leading zero is not read as octal), and a one-port range as the port.
+# $2 is what to name in the error message.
+net_ports() {
+    local port="$1" what="$2" lo hi
+    [[ "$port" =~ ^[0-9]{1,5}(-[0-9]{1,5})?$ ]] ||
+        die "invalid port: '$what' (expected PORT or LOW-HIGH)"
+    lo=$((10#${port%-*})) hi=$((10#${port#*-}))
+    ((lo >= 1 && hi <= 65535 && lo <= hi)) ||
+        die "invalid port: '$what' (ports are 1-65535, a range is LOW-HIGH)"
+    if ((hi > lo)); then printf '%s-%s\n' "$lo" "$hi"; else printf '%s\n' "$lo"; fi
+}
+
 # Turn one NET_ALLOW/NET_BLOCK entry into nft match expressions, one per line:
 # `ip daddr 10.1.2.3`, or with a port `ip daddr 10.1.2.3 tcp dport 3128` and
 # the same for udp. A port can also be a range, `1024-65535`, which nft takes
 # as is. Validated here so that a typo is reported as such rather than as an
 # nft syntax error, and so no entry can smuggle in nft syntax.
 net_matches() {
-    local entry="$1" addr port="" fam lo hi
+    local entry="$1" addr port="" fam
     local ports='([0-9]{1,5}(-[0-9]{1,5})?)'
     # IPv6: hex groups with at least two colons ("::" at the very least), and
     # dots only in a trailing embedded IPv4 address (::ffff:192.0.2.1). This
@@ -747,12 +778,7 @@ net_matches() {
         die "invalid network address: '$entry' (expected IP[/LEN][:PORT[-PORT]], or [IPv6]:PORT[-PORT])"
     fi
     if [[ -n "$port" ]]; then
-        # 10# so that a leading zero is not read as octal.
-        lo=$((10#${port%-*})) hi=$((10#${port#*-}))
-        ((lo >= 1 && hi <= 65535 && lo <= hi)) ||
-            die "invalid port in network address: '$entry' (ports are 1-65535, a range is LOW-HIGH)"
-        port="$lo"
-        ((hi > lo)) && port="$lo-$hi"
+        port="$(net_ports "$port" "$entry")" || exit 1  # no errexit in $( )
         printf '%s daddr %s tcp dport %s\n' "$fam" "$addr" "$port"
         printf '%s daddr %s udp dport %s\n' "$fam" "$addr" "$port"
     else
@@ -827,9 +853,17 @@ case "$NET_MODE" in
             --cap-drop ALL
         )
 
+        host_ports=none
+        if ((${#NET_HOST_PORTS[@]})); then
+            host_ports=""
+            for entry in "${NET_HOST_PORTS[@]}"; do
+                host_ports+="${host_ports:+,}$(net_ports "$entry" "$entry")" || exit 1
+            done
+        fi
+
         NET_PREFIX=(
             pasta --config-net --quiet
-            -t none -u none -T none -U none
+            -t none -u none -T "$host_ports" -U "$host_ports"
             --no-map-gw
         )
         [[ -n "$NET_DNS_FORWARD" ]] && NET_PREFIX+=(--dns-forward "$NET_DNS_FORWARD")

@@ -83,6 +83,33 @@ test_internet_runs_bwrap_inside_pasta() {
     assert_contains "$output" "--no-map-gw"
 }
 
+test_host_ports_are_forwarded_and_nothing_else() {
+    stub_net_tools
+    dry_run bash --net internet --net-host-port 13306 --net-host-port 08000-8099 --net-host-port 5432-5432
+    assert_status 0 "$status"
+    # Comma-joined into one spec per protocol; dry-run quotes the commas.
+    assert_contains "$output" '-T 13306\,8000-8099\,5432 -U 13306\,8000-8099\,5432'
+    assert_contains "$output" "-t none -u none"
+}
+
+test_host_ports_from_config() {
+    stub_net_tools
+    cat > cfg.sh <<'CFG'
+NET_HOST_PORTS+=(13306)
+CFG
+    AI_BWRAP_CONFIG="$PWD/cfg.sh" dry_run bash --net internet
+    assert_contains "$output" "-T 13306 -U 13306"
+}
+
+test_invalid_host_ports_are_rejected() {
+    stub_net_tools
+    local bad
+    for bad in '' 0 65536 foo 10-5 1- -5 '1,2' 'auto' 'none' '127.0.0.1:80'; do
+        run_ai bash --dry-run --net internet --net-host-port "$bad"
+        [[ "$status" -ne 0 ]] || fail "'$bad' must be rejected"
+    done
+}
+
 test_internet_drops_all_capabilities_in_a_nested_userns() {
     # Without both, the agent would be root over pasta's namespace and could
     # simply flush the filter.

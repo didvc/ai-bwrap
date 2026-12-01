@@ -16,6 +16,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   blocks via `NET_BLOCK`, default mode via `NET_MODE` in the config.
   `--net host` (default) and `--net none` (= `--no-net`) name the other modes.
   Entries may name a port or a port range (`IP:LOW-HIGH`).
+- `--net-host-port PORT` / `NET_HOST_PORTS`: with `--net internet`, forward
+  single ports (or ranges) from the sandbox's localhost to the host's, e.g. for
+  a database container published on the host's `127.0.0.1`.
 - Multi-agent sandbox wrapper with built-in agents: `claude`, `opencode`,
   `grok`, and `bash` (aliases `cc`, `oc`).
 - Extensible agent registry — define `agent_<name>` functions in

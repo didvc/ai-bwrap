@@ -45,6 +45,18 @@ test_host_localhost_is_unreachable() {
     assert_contains "$output" "closed" "the host's localhost must not be reachable"
 }
 
+test_net_host_port_reaches_only_that_host_port() {
+    listen_on_host 127.0.0.1 38474
+    run_ai bash --net internet --net-host-port 38474 -- -c '
+        for p in 38474 38475; do
+            timeout 5 bash -c "echo > /dev/tcp/127.0.0.1/$p" 2>/dev/null && echo "$p open" || echo "$p closed"
+        done'
+    kill "$LISTENER_PID" 2>/dev/null || true
+    assert_status 0 "$status"
+    assert_contains "$output" "38474 open" "the forwarded host port must be reachable"
+    assert_contains "$output" "38475 closed" "other host ports must stay closed"
+}
+
 test_host_lan_address_is_unreachable() {
     local addr
     addr="$(host_lan_address)"
