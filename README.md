@@ -69,9 +69,9 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | `--ro-bind DIR` | Extra read-only bind mount (repeatable). |
 | `--dev-bind PATH` | Extra bind mount that keeps device access, for a device node or directory such as `/dev/dri` (repeatable). A device passed with `--bind` is visible in the sandbox but cannot be opened. |
 | `--env KEY=VALUE` | Extra environment variable (repeatable). |
-| `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)) or `none`. |
-| `--net-allow ADDR` | With `--net internet`: let one private destination through anyway (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
-| `--net-host-port PORT` | With `--net internet`: forward `PORT` on the sandbox's localhost to the same port on the host's localhost, TCP and UDP (repeatable; `LOW-HIGH` for a range). For a service listening only on the host's `127.0.0.1`, e.g. a database in a local container. |
+| `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)), `allowlist` (only the listed destinations, see [Allowlist](#allowlist---net-allowlist)) or `none` (no network at all). |
+| `--net-allow ADDR` | With `--net internet`: let one private destination through anyway; with `--net allowlist`: a destination that is reachable at all (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
+| `--net-host-port PORT` | With `--net internet` or `allowlist`: forward `PORT` on the sandbox's localhost to the same port on the host's localhost, TCP and UDP (repeatable; `LOW-HIGH` for a range). For a service listening only on the host's `127.0.0.1`, e.g. a database in a local container. |
 | `--no-net` | Same as `--net none`. |
 | `--dry-run` | Print the `bwrap` command that would run, then exit. |
 | `--list` | List available agents. |
@@ -174,6 +174,19 @@ NET_HOST_PORTS+=( 13306 )
 ```
 
 Inside the sandbox, connect to `127.0.0.1:13306`. Use the address, not `localhost`: MySQL and MariaDB clients, for example, take `localhost` to mean their Unix socket. Every other port on the host stays closed.
+
+### Allowlist: `--net allowlist`
+
+`--net allowlist` is the same pasta + nftables setup as `--net internet`, but only the destinations in `NET_ALLOW` / `--net-allow` and `NET_HOST_PORTS` / `--net-host-port` are reachable; everything else is rejected, the public internet included. It needs at least one of them.
+
+```sh
+ai-bwrap claude --net allowlist --net-allow 10.0.0.5:3128 --env HTTPS_PROXY=http://10.0.0.5:3128
+ai-bwrap opencode --net allowlist --net-host-port 11434   # only a local LLM (Ollama) on the host
+```
+
+There is no DNS in this mode (a resolver would be a way out to anywhere), so allowed hosts are reached by address; a proxy resolves names on the agent's behalf.
+
+`--net none` (`--no-net`) always means no network at all, whatever `NET_ALLOW` holds. That cuts the agent off from its model too, a local one on the host's localhost included, so it is mostly useful with the `bash` agent and offline tools; give an agent its model with `--net allowlist` instead.
 
 ## Security notes
 

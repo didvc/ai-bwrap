@@ -98,3 +98,21 @@ test_exit_status_propagates_through_pasta() {
     run_ai bash --net internet -- -c 'exit 42'
     assert_status 42 "$status" "exit status must survive pasta"
 }
+
+test_allowlist_rejects_everything_else() {
+    # Offline, an allowed remote address cannot be shown to work, so the
+    # positive side is a forwarded host port. Everything else, private or
+    # public, must be rejected at once rather than dropped.
+    listen_on_host 127.0.0.1 38476
+    run_ai bash --net allowlist --net-allow 10.255.255.1:80 --net-host-port 38476 -- -c '
+        for t in 127.0.0.1/38476 127.0.0.1/38477 192.168.255.1/80 10.255.255.1/81 1.1.1.1/443; do
+            timeout 5 bash -c "echo > /dev/tcp/$t" 2>/dev/null; echo "$t rc=$?"
+        done'
+    kill "$LISTENER_PID" 2>/dev/null || true
+    assert_status 0 "$status"
+    assert_contains "$output" "127.0.0.1/38476 rc=0" "the forwarded host port must be reachable"
+    assert_contains "$output" "127.0.0.1/38477 rc=1" "other host ports must stay closed"
+    assert_contains "$output" "192.168.255.1/80 rc=1" "a destination not allowed must be rejected"
+    assert_contains "$output" "10.255.255.1/81 rc=1" "an allowed host is open on its port only"
+    assert_contains "$output" "1.1.1.1/443 rc=1" "the public internet must be rejected"
+}

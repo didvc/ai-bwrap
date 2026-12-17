@@ -195,19 +195,23 @@ Options:
                    shows a device inside the sandbox, but it cannot be opened.
   --env KEY=VALUE  Extra environment variable (repeatable).
   --net MODE       Network access: host (default; the host's network as is),
-                   internet (public internet only, local networks blocked;
-                   needs pasta and nft, see Network below) or none.
+                   internet (public internet only, local networks blocked),
+                   allowlist (only the NET_ALLOW / NET_HOST_PORTS
+                   destinations, no DNS) or none (no network at all).
+                   internet and allowlist need pasta and nft, see Network.
   --net-allow ADDR With --net internet: let one private destination through
-                   anyway (repeatable). ADDR is IP[/LEN][:PORT], IPv6 with a
-                   port as [IP]:PORT; a port opens both TCP and UDP. PORT may
-                   be a range, LOW-HIGH (e.g. 1024-65535).
+                   anyway. With --net allowlist: a destination that is
+                   reachable at all. Repeatable. ADDR is IP[/LEN][:PORT], IPv6
+                   with a port as [IP]:PORT; a port opens both TCP and UDP.
+                   PORT may be a range, LOW-HIGH (e.g. 1024-65535).
   --net-host-port PORT
-                   With --net internet: forward PORT on the sandbox's
-                   localhost to the same port on the host's localhost, TCP
-                   and UDP (repeatable; LOW-HIGH for a range). For a service
-                   only listening on the host's 127.0.0.1, e.g. a database in
-                   a local container. Connect to 127.0.0.1:PORT, not
-                   "localhost", if the client would use a Unix socket for it.
+                   With --net internet or allowlist: forward PORT on the
+                   sandbox's localhost to the same port on the host's
+                   localhost, TCP and UDP (repeatable; LOW-HIGH for a range).
+                   For a service only listening on the host's 127.0.0.1, e.g.
+                   a database in a local container. Connect to
+                   127.0.0.1:PORT, not "localhost", if the client would use a
+                   Unix socket for it.
   --no-net         Same as --net none.
   --dry-run        Print the bwrap command that would run, then exit.
   --list           List available agents and exit.
@@ -237,6 +241,11 @@ Network:
   proxy, a package mirror) go into NET_ALLOW or --net-allow; services on the
   host's own localhost, port by port, into NET_HOST_PORTS or --net-host-port.
 
+  --net allowlist is the same setup, but only the destinations in NET_ALLOW
+  and NET_HOST_PORTS are reachable, and there is no DNS, so allowed hosts are
+  addressed by IP (e.g. HTTPS_PROXY=http://10.0.0.5:3128). --net none
+  (--no-net) means no network at all, whatever NET_ALLOW holds.
+
   \$AI_BWRAP_OVERLAY_BASE (default ~/.local/share/ai-bwrap) is where --overlay
   keeps its scratch layers. It must live on a real filesystem with user xattr
   support — not on tmpfs, not on another overlay, and not inside the directory
@@ -264,9 +273,9 @@ PASS_ARGS=()
 SHARE_NET=      # legacy: SHARE_NET=false in a config means NET_MODE=none
 
 # Networking (see "Network" in --help). Config may override all of these.
-NET_MODE=host       # host | internet | none  (--net / --no-net win over this)
-NET_ALLOW=()        # internet mode: destinations let through despite NET_BLOCK
-NET_HOST_PORTS=()   # internet mode: ports forwarded to the host's localhost
+NET_MODE=host       # host | internet | allowlist | none  (--net / --no-net win)
+NET_ALLOW=()        # internet: let through despite NET_BLOCK; allowlist: the only ones
+NET_HOST_PORTS=()   # internet/allowlist: ports forwarded to the host's localhost
 NET_BLOCK=(         # internet mode: destinations the agent may not reach
     0.0.0.0/8       # "this network"
     10.0.0.0/8      # RFC 1918
@@ -375,7 +384,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --net)
-            [[ $# -ge 2 ]] || die "--net requires a mode: host, internet or none"
+            [[ $# -ge 2 ]] || die "--net requires a mode: host, internet, allowlist or none"
             NET_MODE="$2"
             shift 2
             ;;
@@ -422,8 +431,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$NET_MODE" in
-    host | internet | none) ;;
-    *) die "unknown network mode: '$NET_MODE' (expected host, internet or none)" ;;
+    host | internet | allowlist | none) ;;
+    *) die "unknown network mode: '$NET_MODE' (expected host, internet, allowlist or none)" ;;
 esac
 
 if [[ "$USE_BRANCH" == true && "$USE_OVERLAY" == true ]]; then
@@ -743,6 +752,9 @@ fi
 # host      bwrap shares the host's network namespace: the agent sees exactly
 #           what you see, LAN and host services included.
 # none      --unshare-all already gave the sandbox an empty one (loopback only).
+# allowlist set up like internet below, but the filter rejects everything
+#           except the NET_ALLOW / NET_HOST_PORTS entries, and there is no
+#           DNS forwarder.
 # internet  the sandbox gets a network namespace of its own, wired to the
 #           outside by pasta, with an nftables filter in front of it:
 #
@@ -825,19 +837,35 @@ host_subnets() {
         awk '$1 ~ /\// { print $1 }' | sort -u
 }
 
+# Which filter, if any, goes in front of the sandbox: "internet" (block the
+# local ranges, let the rest through) or "allowlist" (reject everything but
+# NET_ALLOW / NET_HOST_PORTS).
+NET_FILTER=""
 case "$NET_MODE" in
     host)
         BWRAP_ARGS+=(--share-net)
         ;;
     none) ;;
-    internet)
-        for net_tool in pasta nft; do
-            command -v "$net_tool" >/dev/null 2>&1 || {
-                err "--net internet needs '$net_tool' (Debian/Ubuntu: apt install passt nftables, Fedora: dnf install passt nftables, Arch: pacman -S passt nftables)"
-                die "install it, or run with --net host / --net none"
-            }
-        done
+    internet | allowlist)
+        NET_FILTER="$NET_MODE"
+        ;;
+esac
 
+if [[ "$NET_FILTER" == allowlist ]] && ! ((${#NET_ALLOW[@]} || ${#NET_HOST_PORTS[@]})); then
+    die "--net allowlist needs destinations (NET_ALLOW / --net-allow, NET_HOST_PORTS / --net-host-port); for no network at all, use --net none"
+fi
+
+if [[ -n "$NET_FILTER" ]]; then
+    for net_tool in pasta nft; do
+        command -v "$net_tool" >/dev/null 2>&1 || {
+            err "--net $NET_FILTER needs '$net_tool' (Debian/Ubuntu: apt install passt nftables, Fedora: dnf install passt nftables, Arch: pacman -S passt nftables)"
+            [[ "$NET_FILTER" == internet ]] && die "install it, or run with --net host / --net none"
+            die "install it, or run with --net none"
+        }
+    done
+
+    net_block=()
+    if [[ "$NET_FILTER" == internet ]]; then
         net_block=("${NET_BLOCK[@]}")
         if [[ "$NET_BLOCK_LOCAL_SUBNETS" == true ]]; then
             # Without ip the host's subnets are unknown, and a LAN on public
@@ -848,69 +876,77 @@ case "$NET_MODE" in
             }
             mapfile -t -O "${#net_block[@]}" net_block < <(host_subnets)
         fi
+    else
+        # No DNS in an allowlist: the agent would otherwise have a channel
+        # to anywhere through the host's resolver. Allowed hosts are
+        # reached by address.
+        NET_DNS_FORWARD=""
+    fi
 
-        NFT_RULES='table inet ai_bwrap {
+    NFT_RULES='table inet ai_bwrap {
     chain output {
         type filter hook output priority filter; policy accept;
         oifname "lo" accept
 '
-        if [[ -n "$NET_DNS_FORWARD" ]]; then
-            NFT_RULES+="$(net_matches "$NET_DNS_FORWARD:53" | sed 's/^/        /; s/$/ accept/')"$'\n'
-        fi
-        for entry in ${NET_ALLOW[@]+"${NET_ALLOW[@]}"}; do
-            NFT_RULES+="$(net_matches "$entry" | sed 's/^/        /; s/$/ accept/')"$'\n'
-        done
-        for entry in ${net_block[@]+"${net_block[@]}"}; do
-            NFT_RULES+="$(net_matches "$entry" | sed 's/^/        /; s/$/ reject with icmpx admin-prohibited/')"$'\n'
-        done
-        NFT_RULES+='    }
+    if [[ -n "$NET_DNS_FORWARD" ]]; then
+        NFT_RULES+="$(net_matches "$NET_DNS_FORWARD:53" | sed 's/^/        /; s/$/ accept/')"$'\n'
+    fi
+    for entry in ${NET_ALLOW[@]+"${NET_ALLOW[@]}"}; do
+        NFT_RULES+="$(net_matches "$entry" | sed 's/^/        /; s/$/ accept/')"$'\n'
+    done
+    for entry in ${net_block[@]+"${net_block[@]}"}; do
+        NFT_RULES+="$(net_matches "$entry" | sed 's/^/        /; s/$/ reject with icmpx admin-prohibited/')"$'\n'
+    done
+    # Reject rather than drop, so a blocked connection fails at once
+    # instead of hanging until it times out.
+    [[ "$NET_FILTER" == allowlist ]] && NFT_RULES+='        reject with icmpx admin-prohibited'$'\n'
+    NFT_RULES+='    }
 }'
 
-        # The resolv.conf the agent sees: the host's search domains and
-        # options, but the pasta forwarder as the only nameserver. It reaches
-        # bwrap as fd 9 (--ro-bind-data), opened inside the pasta namespace
-        # below, so there is no temp file to clean up. A symlinked
-        # /etc/resolv.conf (systemd-resolved, NetworkManager) is followed: its
-        # target is where the mount has to go, and bwrap creates it inside the
-        # sandbox's empty /run.
-        RESOLV_DATA=""
-        if [[ -n "$NET_DNS_FORWARD" ]]; then
-            RESOLV_DATA="$(grep -E '^[[:space:]]*(search|domain|options)[[:space:]]' /etc/resolv.conf 2>/dev/null || true)"
-            RESOLV_DATA+=$'\n'"nameserver $NET_DNS_FORWARD"
-            BWRAP_ARGS+=(--ro-bind-data 9 "$(realpath -m /etc/resolv.conf)")
-        fi
+    # The resolv.conf the agent sees: the host's search domains and
+    # options, but the pasta forwarder as the only nameserver. It reaches
+    # bwrap as fd 9 (--ro-bind-data), opened inside the pasta namespace
+    # below, so there is no temp file to clean up. A symlinked
+    # /etc/resolv.conf (systemd-resolved, NetworkManager) is followed: its
+    # target is where the mount has to go, and bwrap creates it inside the
+    # sandbox's empty /run.
+    RESOLV_DATA=""
+    if [[ -n "$NET_DNS_FORWARD" ]]; then
+        RESOLV_DATA="$(grep -E '^[[:space:]]*(search|domain|options)[[:space:]]' /etc/resolv.conf 2>/dev/null || true)"
+        RESOLV_DATA+=$'\n'"nameserver $NET_DNS_FORWARD"
+        BWRAP_ARGS+=(--ro-bind-data 9 "$(realpath -m /etc/resolv.conf)")
+    fi
 
-        BWRAP_ARGS+=(
-            --share-net
-            --unshare-user --uid "$(id -u)" --gid "$(id -g)"
-            --cap-drop ALL
-        )
+    BWRAP_ARGS+=(
+        --share-net
+        --unshare-user --uid "$(id -u)" --gid "$(id -g)"
+        --cap-drop ALL
+    )
 
-        host_ports=none
-        if ((${#NET_HOST_PORTS[@]})); then
-            host_ports=""
-            for entry in "${NET_HOST_PORTS[@]}"; do
-                host_ports+="${host_ports:+,}$(net_ports "$entry" "$entry")" || exit 1
-            done
-        fi
+    host_ports=none
+    if ((${#NET_HOST_PORTS[@]})); then
+        host_ports=""
+        for entry in "${NET_HOST_PORTS[@]}"; do
+            host_ports+="${host_ports:+,}$(net_ports "$entry" "$entry")" || exit 1
+        done
+    fi
 
-        NET_PREFIX=(
-            pasta --config-net --quiet
-            -t none -u none -T "$host_ports" -U "$host_ports"
-            --no-map-gw
-        )
-        [[ -n "$NET_DNS_FORWARD" ]] && NET_PREFIX+=(--dns-forward "$NET_DNS_FORWARD")
-        # shellcheck disable=SC2016  # expanded by the inner shell, not here
-        NET_PREFIX+=(
-            -- "$BASH" -c '
-                nft -f - <<<"$1" || { echo "ai-bwrap: could not install the network filter" >&2; exit 1; }
-                [[ -n "$2" ]] && exec 9<<<"$2"
-                shift 2
-                exec "$@"
-            ' ai-bwrap-net "$NFT_RULES" "$RESOLV_DATA"
-        )
-        ;;
-esac
+    NET_PREFIX=(
+        pasta --config-net --quiet
+        -t none -u none -T "$host_ports" -U "$host_ports"
+        --no-map-gw
+    )
+    [[ -n "$NET_DNS_FORWARD" ]] && NET_PREFIX+=(--dns-forward "$NET_DNS_FORWARD")
+    # shellcheck disable=SC2016  # expanded by the inner shell, not here
+    NET_PREFIX+=(
+        -- "$BASH" -c '
+            nft -f - <<<"$1" || { echo "ai-bwrap: could not install the network filter" >&2; exit 1; }
+            [[ -n "$2" ]] && exec 9<<<"$2"
+            shift 2
+            exec "$@"
+        ' ai-bwrap-net "$NFT_RULES" "$RESOLV_DATA"
+    )
+fi
 
 # Sharing the network namespace is not enough to resolve names. /etc is bound
 # read-only, but on systemd-resolved and NetworkManager systems
