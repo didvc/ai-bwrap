@@ -113,10 +113,18 @@ EXTRA_RO_BINDS+=( "$HOME/reference-repos" )
 # Set extra environment variables shared by all agents:
 EXTRA_ENV_VARS+=( 'FOO=bar' 'API_BASE=https://example.com' )
 
+# Warning: GPU access widens the attack surface for a malicious agent, as the
+# GPU's kernel driver becomes reachable from the sandbox (see Security notes).
 # Let agents use the GPU (here: AMD with ROCm). The device nodes need a device
 # bind; the driver also reads /sys, and the toolchain lives in /opt/rocm:
 EXTRA_DEV_BINDS+=( /dev/kfd /dev/dri )
 EXTRA_RO_BINDS+=( /sys /opt/rocm )
+
+# Or NVIDIA with CUDA. /dev/nvidia-uvm only exists once the nvidia_uvm module
+# is loaded (e.g. `nvidia-modprobe -u -c0`). libcuda only checks the modules
+# in /sys, so the whole of /sys is not needed:
+EXTRA_DEV_BINDS+=( /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm )
+EXTRA_RO_BINDS+=( /sys/module/nvidia /sys/module/nvidia_uvm )
 ```
 
 The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), and `EXTRA_ENV_VARS` (`KEY=VALUE` pairs). `ai-bwrap --list` shows custom agents alongside the built-ins.
@@ -173,7 +181,7 @@ Inside the sandbox, connect to `127.0.0.1:13306`. Use the address, not `localhos
 
 - The host kernel is shared; a kernel-level exploit could escape the sandbox.
 - Anything explicitly bind-mounted is reachable by the agent, so keep the passthrough list minimal.
-- A device passed with `--dev-bind` is talked to directly, driver and all: the agent can use it as freely as you can. Pass single devices rather than all of `/dev`.
+- A device passed with `--dev-bind` is talked to directly, driver and all: the agent can use it as freely as you can. Pass single devices rather than all of `/dev`. For a GPU this puts the vendor's kernel driver within the agent's reach, so keep it up to date. If the same GPU drives your display, a runaway job can freeze the desktop.
 - Do not pass `/var/run/docker.sock` through. Access to the Docker socket is equivalent to root on the host, so it removes the sandbox rather than extending it. If an agent needs Docker, run a filtering proxy in front of the socket and point `DOCKER_HOST` at the proxy.
 - Agents run with their own default permission behaviour; `ai-bwrap` adds no flags of its own. If you consider the sandbox boundary sufficient and want to skip in-app prompts, pass the agent's own flag, e.g. `ai-bwrap claude -- --dangerously-skip-permissions`.
 
