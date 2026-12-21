@@ -683,24 +683,57 @@ fi
 # upperdir and are reviewed and written back (or discarded) together with the
 # rest of the changes. The two options are independent; only --branch and
 # --overlay are mutually exclusive.
-if [[ "$GIT_RW" == false ]] && git -C "$WORK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    # Plain --git-common-dir, not `--path-format=absolute --git-common-dir`:
-    # the latter needs git 2.31+, and older git does not reject the unknown
-    # flag — it echoes it back and exits 0, so the bind source becomes garbage
-    # and bwrap cannot start in any repo at all. Absolutize by hand instead;
-    # --git-common-dir is what resolves worktrees and subdirectories anyway.
-    GIT_COMMON_DIR="$(git -C "$WORK_DIR" rev-parse --git-common-dir)"
-    # Older git reports this relative to WORK_DIR, and from a subdirectory it
-    # comes back with .. components ("../../.git"). Resolve to a canonical
-    # absolute path rather than just prefixing WORK_DIR: a bind source
-    # containing .. is resolved by the kernel *after* following any symlinked
-    # component, so it can name a different directory than the repository's
-    # own git dir, and this decides what gets mounted read-only.
-    if [[ "$GIT_COMMON_DIR" != /* ]]; then
-        GIT_COMMON_DIR="$(cd -- "$WORK_DIR" && cd -- "$GIT_COMMON_DIR" && pwd -P)" ||
-            die "cannot resolve the repository's git directory from $WORK_DIR"
+
+# Where the sandbox sees host path $1, a canonical path: below the working
+# directory, at the working directory's own path, because the sandbox mounts
+# it there even if the host reaches it through a symlink (and a bind on the
+# canonical path would then miss the one the agent uses); elsewhere at $1.
+sandbox_path() {
+    if [[ "$1" == "$WORK_REAL" || "$1" == "$WORK_REAL"/* ]]; then
+        printf '%s\n' "$WORK_DIR${1#"$WORK_REAL"}"
+    else
+        printf '%s\n' "$1"
     fi
-    BWRAP_ARGS+=(--ro-bind "$GIT_COMMON_DIR" "$GIT_COMMON_DIR")
+}
+
+# A path printed by `git -C "$WORK_DIR" rev-parse`, made absolute. Plain
+# --git-common-dir and friends, not with `--path-format=absolute`: that needs
+# git 2.31+, and older git does not reject the unknown flag — it echoes it
+# back and exits 0, so the bind source becomes garbage and bwrap cannot start
+# in any repo at all. Git reports these relative to WORK_DIR, and from a
+# subdirectory with .. components ("../../.git"). Resolve to a canonical
+# absolute path rather than just prefixing WORK_DIR: a bind source containing
+# .. is resolved by the kernel *after* following any symlinked component, so
+# it can name a different directory than the repository's own, and this
+# decides what gets mounted read-only. An absolute path (a linked worktree's
+# git dir, as its .git file names it) is kept as is: that is the path git in
+# the sandbox follows. Fails if the path does not exist.
+git_path_abs() {
+    local p="$1"
+    if [[ "$p" == /* ]]; then
+        [[ -e "$p" ]] && printf '%s\n' "$p"
+    elif [[ -d "$WORK_DIR/$p" ]]; then
+        (cd -- "$WORK_DIR" && cd -- "$p" && pwd -P)
+    elif [[ -e "$WORK_DIR/$p" ]]; then
+        p="$(cd -- "$WORK_DIR" && cd -- "$(dirname -- "$p")" && pwd -P)/${p##*/}" &&
+            printf '%s\n' "$p"
+    else
+        return 1
+    fi
+}
+
+WORK_REAL="$(cd -- "$WORK_DIR" && pwd -P)"
+if [[ "$GIT_RW" == false ]] && git -C "$WORK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    GIT_COMMON_DIR="$(git_path_abs "$(git -C "$WORK_DIR" rev-parse --git-common-dir)")" ||
+        die "cannot resolve the repository's git directory from $WORK_DIR"
+    BWRAP_ARGS+=(--ro-bind "$GIT_COMMON_DIR" "$(sandbox_path "$GIT_COMMON_DIR")")
+    # A linked worktree's .git is a file in the working directory that names
+    # its git dir: rewritten, it would point git on the host at a git dir of
+    # the agent's choosing.
+    git_top="$(git -C "$WORK_DIR" rev-parse --show-toplevel)"
+    if [[ -f "$git_top/.git" && "$git_top/.git" == "$WORK_REAL"/* ]]; then
+        BWRAP_ARGS+=(--ro-bind "$git_top/.git" "$(sandbox_path "$git_top/.git")")
+    fi
 fi
 
 # --------------------------------------------------------------------------- #

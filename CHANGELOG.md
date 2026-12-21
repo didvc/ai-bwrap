@@ -45,6 +45,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With the working directory reached through a symlink, `.git` was writable
+  in the sandbox despite being "read-only": the read-only bind went to the
+  resolved path, not to the one the agent uses. It now lands under the
+  working directory's own path.
+- In a linked worktree, `.git` is a file that names the git dir, and it was
+  writable: rewritten, it would point git on the host at a git dir of the
+  agent's choosing. It is read-only now.
 - Name resolution inside the sandbox on systems where `/etc/resolv.conf` is a
   symlink into `/run` (systemd-resolved, NetworkManager). `/run` is a private
   tmpfs in the sandbox, so the symlink dangled and the agent saw no nameserver
