@@ -743,7 +743,6 @@ net_matches() {
 
 # Subnets the host is directly attached to, from its kernel-generated routes.
 host_subnets() {
-    command -v ip >/dev/null 2>&1 || return 0
     { ip -4 route show proto kernel; ip -6 route show proto kernel; } 2>/dev/null |
         awk '$1 ~ /\// { print $1 }' | sort -u
 }
@@ -763,6 +762,12 @@ case "$NET_MODE" in
 
         net_block=("${NET_BLOCK[@]}")
         if [[ "$NET_BLOCK_LOCAL_SUBNETS" == true ]]; then
+            # Without ip the host's subnets are unknown, and a LAN on public
+            # addresses would silently stay reachable.
+            command -v ip >/dev/null 2>&1 || {
+                err "--net internet needs 'ip' to find the host's subnets (Debian/Ubuntu, Arch: iproute2, Fedora: iproute)"
+                die "install it, or set NET_BLOCK_LOCAL_SUBNETS=false to skip that part of the filter"
+            }
             mapfile -t -O "${#net_block[@]}" net_block < <(host_subnets)
         fi
 

@@ -1,6 +1,6 @@
 # --net modes, and the filter that --net internet builds.
 #
-# These assert on the generated command line, so pasta and nft are stubbed
+# These assert on the generated command line, so pasta, nft and ip are stubbed
 # out: the wrapper only checks that they are on PATH before building it.
 
 requires none
@@ -9,7 +9,8 @@ stub_net_tools() {
     mkdir -p stubs
     printf '#!/bin/sh\nexit 0\n' > stubs/pasta
     cp stubs/pasta stubs/nft
-    chmod +x stubs/pasta stubs/nft
+    cp stubs/pasta stubs/ip
+    chmod +x stubs/pasta stubs/nft stubs/ip
     PATH="$PWD/stubs:$PATH"
 }
 
@@ -51,6 +52,25 @@ test_internet_needs_pasta_and_nft() {
     PATH="$PWD/bin" run_ai bash --net internet --dry-run
     [[ "$status" -ne 0 ]] || fail "missing pasta must fail"
     assert_contains "$output" "pasta"
+}
+
+test_internet_refuses_without_ip() {
+    # Without ip the host's subnets cannot be found. Carrying on would leave
+    # a LAN on public addresses reachable, with nothing said about it.
+    stub_net_tools
+    rm stubs/ip
+    mkdir -p bin
+    local t
+    for t in bash env bwrap git id realpath grep sed awk sort mkdir dirname basename; do
+        command -v "$t" >/dev/null 2>&1 && ln -s "$(command -v "$t")" "bin/$t"
+    done
+    PATH="$PWD/stubs:$PWD/bin" run_ai bash --net internet --dry-run
+    [[ "$status" -ne 0 ]] || fail "missing ip must fail"
+    assert_contains "$output" "needs 'ip'"
+
+    echo 'NET_BLOCK_LOCAL_SUBNETS=false' > cfg.sh
+    AI_BWRAP_CONFIG="$PWD/cfg.sh" PATH="$PWD/stubs:$PWD/bin" run_ai bash --net internet --dry-run
+    assert_status 0 "$status" "ip is only needed for the local subnets"
 }
 
 test_internet_runs_bwrap_inside_pasta() {

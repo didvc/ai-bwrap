@@ -68,7 +68,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | `--ro-bind DIR` | Extra read-only bind mount (repeatable). |
 | `--dev-bind PATH` | Extra bind mount that keeps device access, for a device node or directory such as `/dev/dri` (repeatable). A device passed with `--bind` is visible in the sandbox but cannot be opened. |
 | `--env KEY=VALUE` | Extra environment variable (repeatable). |
-| `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked — see [Network](#network)) or `none`. |
+| `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)) or `none`. |
 | `--net-allow ADDR` | With `--net internet`: let one private destination through anyway (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
 | `--no-net` | Same as `--net none`. |
 | `--dry-run` | Print the `bwrap` command that would run, then exit. |
@@ -130,17 +130,17 @@ ai-bwrap claude --net internet
 The sandbox gets its own network namespace, connected to the outside through [pasta](https://passt.top) (user-mode networking, no root needed), with an nftables filter installed in it before the agent starts. The agent runs without capabilities in a nested user namespace, so it cannot remove the filter. Blocked:
 
 - private, link-local, CGNAT, multicast and reserved ranges (`NET_BLOCK`), IPv4 and IPv6,
-- every subnet the host is directly attached to — this also covers LANs using public addresses and IPv6 LANs,
+- every subnet the host is directly attached to, which also covers LANs using public addresses and IPv6 LANs,
 - the host itself, including its `localhost` (pasta runs with no port forwarding in either direction).
 
 DNS keeps working: the sandbox's `resolv.conf` points at a pasta forwarder that relays queries to the host's own resolver, so resolvers on the LAN or `systemd-resolved` work without exceptions. Internal names still resolve; connecting to them fails.
 
-Needs `pasta` and `nft`:
+Needs `pasta`, `nft` and `ip`:
 
 ```sh
-sudo apt install passt nftables     # Debian/Ubuntu
-sudo pacman -S passt nftables       # Arch
-sudo dnf install passt nftables     # Fedora
+sudo apt install passt nftables iproute2   # Debian/Ubuntu
+sudo pacman -S passt nftables iproute2     # Arch
+sudo dnf install passt nftables iproute    # Fedora
 ```
 
 To make it the default and allow selected internal hosts (a proxy, a package mirror), use the config file:
