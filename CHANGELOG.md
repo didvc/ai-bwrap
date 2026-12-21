@@ -28,6 +28,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`getfattr`/`setfattr`); the wrapper refuses to start `--overlay` without
   them rather than write back a changeset it cannot read correctly.
 - `EXTRA_BINDS` / `EXTRA_RO_BINDS` config hooks for shared passthrough mounts.
+- `agy` agent (Google Antigravity CLI). Its login token is stored in a file under
+  `~/.gemini/antigravity-cli`, since the host keyring is not reachable.
 - `scripts/screenshots.sh` to regenerate README images with `freeze`.
 
 ### Fixed
