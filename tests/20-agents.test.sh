@@ -10,7 +10,7 @@ requires none
 test_list_reports_the_builtin_agents() {
     run_ai --list
     assert_status 0 "$status" "--list should succeed"
-    for agent in bash claude grok opencode; do
+    for agent in agy bash claude grok opencode; do
         assert_contains "$output" "$agent" "--list must report $agent"
     done
 }
@@ -86,9 +86,21 @@ test_grok_passes_through_its_state() {
     assert_contains "$output" "$HOME/.grok" "grok needs ~/.grok"
 }
 
+test_agy_passes_through_its_state() {
+    needs_agent agy
+    dry_run agy
+    for d in ".gemini/antigravity-cli" ".gemini/config" ".cache/antigravity"; do
+        assert_contains "$output" "--bind $HOME/$d $HOME/$d" "agy needs $d"
+    done
+    assert_contains "$output" "--setenv AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1" \
+        "agy must force file-based token storage inside the sandbox"
+    assert_not_contains "$output" "--bind $HOME/.gemini $HOME/.gemini" \
+        "agy must not bind all of ~/.gemini"
+}
+
 test_agents_do_not_bind_the_whole_home() {
     # The most consequential mistake an agent function can make.
-    for agent in bash claude grok opencode; do
+    for agent in agy bash claude grok opencode; do
         command -v "$agent" >/dev/null 2>&1 || continue
         dry_run "$agent"
         assert_not_contains "$output" "--bind $HOME $HOME" \
@@ -101,7 +113,7 @@ test_agents_do_not_bind_the_whole_home() {
 test_agents_do_not_bind_ssh_or_gnupg() {
     # Nothing in the registry has any reason to reach these, and an agent that
     # did would hand over the user's keys.
-    for agent in bash claude grok opencode; do
+    for agent in agy bash claude grok opencode; do
         command -v "$agent" >/dev/null 2>&1 || continue
         dry_run "$agent"
         assert_not_contains "$output" "$HOME/.ssh" "$agent must not see ~/.ssh"
@@ -112,7 +124,7 @@ test_agents_do_not_bind_ssh_or_gnupg() {
 test_every_agent_sets_a_command_to_run() {
     # An agent function that forgets EXEC_CMD would produce a sandbox with
     # nothing in it; the wrapper is supposed to catch that.
-    for agent in bash claude grok opencode; do
+    for agent in agy bash claude grok opencode; do
         dry_run "$agent"
         if [[ "$status" -eq 0 ]]; then
             assert_contains "$output" " -- " "$agent must produce a command"

@@ -7,7 +7,7 @@ Run AI coding agents inside a [bubblewrap](https://github.com/containers/bubblew
 [![Shell](https://img.shields.io/badge/shell-bash-1f425f.svg)](ai-bwrap)
 [![Platform: Linux](https://img.shields.io/badge/platform-linux-blue.svg)](#requirements)
 
-`ai-bwrap` launches an AI coding agent (Claude Code, opencode, Grok, or a plain shell) inside a `bwrap` namespace. The agent gets read-write access only to your current working directory; the rest of `$HOME` stays hidden. Just the config, cache, and state directories an agent actually needs are passed through.
+`ai-bwrap` launches an AI coding agent (Claude Code, opencode, Grok, Antigravity, or a plain shell) inside a `bwrap` namespace. The agent gets read-write access only to your current working directory; the rest of `$HOME` stays hidden. Just the config, cache, and state directories an agent actually needs are passed through.
 
 Agents are declared as small shell functions, so the registry is extensible without touching the wrapper.
 
@@ -29,7 +29,7 @@ AI coding agents run shell commands, edit files, and fetch from the network on y
   sudo dnf install bubblewrap     # Fedora
   sudo zypper install bubblewrap  # openSUSE
   ```
-- The agent you want to run (`claude`, `opencode`, `grok`, …) on your `$PATH`.
+- The agent you want to run (`claude`, `opencode`, `grok`, `agy`, …) on your `$PATH`.
 
 ## Installation
 
@@ -44,7 +44,7 @@ chmod +x ~/.local/bin/ai-bwrap
 ai-bwrap <agent> [options] [-- agent args...]
 ```
 
-Built-in agents: `claude`, `opencode`, `grok`, `bash` (aliases: `cc` → claude, `oc` → opencode).
+Built-in agents: `agy`, `claude`, `opencode`, `grok`, `bash` (aliases: `cc` → claude, `oc` → opencode).
 
 ```sh
 cd /path/to/your/project
@@ -52,6 +52,7 @@ cd /path/to/your/project
 ai-bwrap claude                       # Claude Code, confined to this directory
 ai-bwrap oc --model anthropic/claude-sonnet-4-5   # opencode, flags passed through
 ai-bwrap grok                         # Grok CLI
+ai-bwrap agy                          # Google Antigravity CLI
 ai-bwrap bash                         # a shell inside the sandbox, to inspect it
 ```
 
@@ -92,7 +93,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 
 Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git` (read-only, unless `--git-rw`), `~/.gitconfig`, `~/.config/gh`, `$NVM_DIR`, `~/.pyenv`, `~/.local/bin`, `~/.npm` (rw), `~/.cargo` (rw), `/usr`, `/etc`.
 
-Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`). See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
+Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`). See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
 
 ## Custom agents
 

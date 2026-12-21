@@ -99,6 +99,25 @@ agent_grok() {
     EXEC_CMD=("$(require_cmd grok)")
 }
 
+# agy — Google Antigravity CLI.
+# shellcheck disable=SC2329,SC2317
+agent_agy() {
+    local data="$HOME/.gemini/antigravity-cli"
+    local config="$HOME/.gemini/config"
+    local cache="$HOME/.cache/antigravity"
+    mkdir -p "$data" "$config" "$cache"
+    AGENT_BINDS+=(
+        --bind "$data"   "$data"
+        --bind "$config" "$config"
+        --bind "$cache"  "$cache"
+        # The sandbox isolates /run so D-Bus/Secret Service is unreachable.
+        # Force file-based OAuth storage inside ~/.gemini/antigravity-cli/
+        # instead of exposing the host keyring.
+        --setenv AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1
+    )
+    EXEC_CMD=("$(require_cmd agy)")
+}
+
 # bash — a plain shell inside the sandbox, handy for inspecting the environment.
 # shellcheck disable=SC2329,SC2317
 agent_bash() {
