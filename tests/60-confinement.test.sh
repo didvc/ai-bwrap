@@ -162,6 +162,47 @@ test_default_run_keeps_the_host_interfaces() {
 }
 
 # --------------------------------------------------------------------------- #
+# Environment
+# --------------------------------------------------------------------------- #
+
+test_host_environment_stays_outside_unless_listed() {
+    # Tokens in the user's shell are the point.
+    LAST_CMD='echo "[${AI_BWRAP_TEST_SECRET-unset}]"'
+    AI_BWRAP_TEST_SECRET=s3cret inside
+    assert_contains "$output" "[unset]" "an unlisted variable must not reach the sandbox"
+    AI_BWRAP_TEST_SECRET=s3cret inside --env AI_BWRAP_TEST_SECRET
+    assert_contains "$output" "[s3cret]" "--env NAME must pass the host's value"
+}
+
+test_env_pass_takes_globs_from_the_config() {
+    export AI_BWRAP_CONFIG="$PWD/user.sh"
+    printf "ENV_PASS+=('AI_BWRAP_TEST_*')\n" > "$AI_BWRAP_CONFIG"
+    LAST_CMD='echo "[${AI_BWRAP_TEST_ONE-unset}]"'
+    AI_BWRAP_TEST_ONE=1 inside
+    assert_contains "$output" "[1]" "an ENV_PASS glob must pass matching variables"
+}
+
+test_terminal_and_locale_variables_pass() {
+    LAST_CMD='echo "[$TERM][$TZ]"'
+    TERM=xterm-test TZ=UTC inside
+    assert_contains "$output" "[xterm-test][UTC]" "TERM and TZ are in the default list"
+}
+
+test_agent_adds_its_own_variables() {
+    # The bash agent passes what claude does.
+    LAST_CMD='echo "[${ANTHROPIC_API_KEY-unset}][${OPENAI_API_KEY-unset}]"'
+    ANTHROPIC_API_KEY=a OPENAI_API_KEY=o inside
+    assert_contains "$output" "[a][unset]" "only the agent's own variables may pass"
+}
+
+test_exported_functions_stay_outside() {
+    ai_bwrap_test_fn() { :; }
+    export -f ai_bwrap_test_fn
+    in_sandbox 'declare -F ai_bwrap_test_fn || echo no-function'
+    assert_contains "$output" "no-function" "an exported function must not reach the sandbox"
+}
+
+# --------------------------------------------------------------------------- #
 # Masks
 # --------------------------------------------------------------------------- #
 

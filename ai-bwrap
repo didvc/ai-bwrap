@@ -36,13 +36,45 @@ require_cmd() {
 }
 
 # --------------------------------------------------------------------------- #
+# Environment
+# --------------------------------------------------------------------------- #
+
+# True if ENV_PASS names environment variable $1: a name or a bash glob.
+env_passed() {
+    local pat
+    for pat in ${ENV_PASS[@]+"${ENV_PASS[@]}"}; do
+        # shellcheck disable=SC2053  # $pat is a glob on purpose
+        [[ "$1" == $pat ]] && return 0
+    done
+    return 1
+}
+
+# Take every variable that ENV_PASS does not name out of the environment of
+# whatever this shell starts from now on: pasta, bwrap, and so the agent.
+# Exported functions too, which travel as variables named BASH_FUNC_<name>%%.
+# `export -n` keeps the values in this shell, so the wrapper itself can still
+# use them, and nothing is passed on bwrap's command line, which every user
+# on the machine can read with `ps`.
+filter_env() {
+    local name
+    while IFS= read -r name; do
+        env_passed "$name" || export -n "${name?}"
+    done < <(compgen -e)
+    while read -r _ _ name; do
+        env_passed "BASH_FUNC_$name%%" || export -fn "${name?}"
+    done < <(declare -Fx)
+}
+
+# --------------------------------------------------------------------------- #
 # Agent registry
 # --------------------------------------------------------------------------- #
 #
 # An agent is just a shell function named `agent_<name>`. When selected it is
 # called with no arguments and must:
 #   * append any extra bind mounts (or other bwrap options, such as --setenv)
-#     it needs to the AGENT_BINDS array, and
+#     it needs to the AGENT_BINDS array,
+#   * append the names (or glob patterns) of host environment variables it
+#     needs, such as its API key, to ENV_PASS, and
 #   * set EXEC_CMD to the command (and fixed flags) to run inside the sandbox.
 #
 # The common bind mounts (CWD, toolchains, git/gh auth, ...) are always applied,
@@ -57,7 +89,9 @@ require_cmd() {
 # versions: 0.10+ reports SC2329 ("never invoked"), older ones SC2317
 # ("appears to be unreachable"), and CI may run either.
 
-# claude — Anthropic's Claude Code CLI.
+# claude — Anthropic's Claude Code CLI. ANTHROPIC_* and CLAUDE_* carry its
+# API key, OAuth token and settings; anything else goes into the "env" block
+# of ~/.claude/settings.json, or into ENV_PASS.
 # shellcheck disable=SC2329,SC2317
 agent_claude() {
     AGENT_BINDS+=(
@@ -67,6 +101,7 @@ agent_claude() {
         --bind-try    "$HOME/.bun"         "$HOME/.bun"
         --ro-bind-try "$HOME/.local"       "$HOME/.local"
     )
+    ENV_PASS+=('ANTHROPIC_*' 'CLAUDE_*')
     EXEC_CMD=("$(require_cmd claude)")
 }
 
@@ -80,17 +115,20 @@ agent_claude() {
 # the user's extra binds (SANDBOX_EXTRA) and the agent's own (AGENT_BINDS so
 # far), with every writable bind made read-only and the root remounted
 # read-only at the end. Like the sandbox proper it hides the rest of $HOME,
-# and /run with the session bus and other service sockets in it; on top of
-# that it has no network and no terminal, and the XDG directories point into
-# its private /tmp, so whatever the binary writes on startup lands there and
-# is gone afterwards. So the binary never runs with more access than in the
-# sandbox, not even for --version, and one installed where the sandbox cannot
-# see it is reported here rather than failing to start later.
+# and /run with the session bus and other service sockets in it, and gets
+# only the environment variables in ENV_PASS; on top of that it has no
+# network and no terminal, and the XDG directories point into its private
+# /tmp, so whatever the binary writes on startup lands there and is gone
+# afterwards. So the binary never runs with more access than in the sandbox,
+# not even for --version, and one installed where the sandbox cannot see it
+# is reported here rather than failing to start later. Called as $(...), so
+# filter_env only changes the environment of this subshell.
 # Prints the major version of the opencode binary $1, or nothing (and says so
 # on stderr) if the binary reports none, as a development build may.
 # shellcheck disable=SC2329,SC2317  # only called from the agent functions
 opencode_major() {
     local bin="$1" out arg probe=(--unshare-all --die-with-parent --new-session)
+    filter_env
     for arg in "${SANDBOX_BASE[@]}" --ro-bind "$WORK_DIR" "$WORK_DIR" \
         ${MASK_ARGS[@]+"${MASK_ARGS[@]}"} \
         ${SANDBOX_EXTRA[@]+"${SANDBOX_EXTRA[@]}"} \
@@ -136,6 +174,7 @@ agent_opencode() {
         --bind "$state"  "$state"
         --ro-bind-try "$HOME/.opencode" "$HOME/.opencode"
     )
+    ENV_PASS+=('OPENCODE_*')
     local bin major
     bin="$(require_cmd opencode)"
     major="$(opencode_major "$bin")" || exit 1  # no errexit in $( )
@@ -158,10 +197,11 @@ agent_opencode() {
 #   * the state dir, where the service registers, is a fresh tmpfs: the
 #     sandbox neither finds the host's service nor registers its own private
 #     one where host clients or other sandboxes would pick it up;
-#   * no server password from the host's environment reaches the sandbox.
-#     The private server needs none from us: OpenCode generates a random one
-#     for it on every start and hands it to the server directly, which also
-#     guards its port on the host's localhost under --net host.
+#   * no server password from the host's environment reaches the sandbox,
+#     although OPENCODE_* is passed otherwise. The private server needs none
+#     from us: OpenCode generates a random one for it on every start and
+#     hands it to the server directly, which also guards its port on the
+#     host's localhost under --net host.
 # --net internet (or none) also keeps the host's port 49374 out of reach.
 # V1 and V2 install the same binary name; OPENCODE2_BIN can point at a V2
 # binary installed elsewhere, which is then bound read-only into the sandbox.
@@ -190,7 +230,8 @@ agent_opencode2() {
         --unsetenv OPENCODE_SERVER_PASSWORD
         --unsetenv OPENCODE_PASSWORD
     )
-    # After the binds: the version check runs with them.
+    ENV_PASS+=('OPENCODE_*')
+    # After the binds and ENV_PASS: the version check runs with them.
     major="$(opencode_major "$bin")" || exit 1  # no errexit in $( )
     [[ -n "$major" ]] || die "opencode2 only runs a binary that reports version 2.x"
     ((major == 2)) ||
@@ -207,6 +248,7 @@ agent_grok() {
         --bind-try "$HOME/.cache" "$HOME/.cache"
         --bind-try "$HOME/.local" "$HOME/.local"
     )
+    ENV_PASS+=('GROK_*' 'XAI_*')
     EXEC_CMD=("$(require_cmd grok)")
 }
 
@@ -226,10 +268,12 @@ agent_agy() {
         # instead of exposing the host keyring.
         --setenv AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1
     )
+    ENV_PASS+=('AGY_*' 'GEMINI_*')
     EXEC_CMD=("$(require_cmd agy)")
 }
 
 # bash — a plain shell inside the sandbox, handy for inspecting the environment.
+# Same binds and environment as claude, so Claude Code can be started in it.
 # shellcheck disable=SC2329,SC2317
 agent_bash() {
     AGENT_BINDS+=(
@@ -239,6 +283,7 @@ agent_bash() {
         --bind-try    "$HOME/.bun"         "$HOME/.bun"
         --ro-bind-try "$HOME/.local"       "$HOME/.local"
     )
+    ENV_PASS+=('ANTHROPIC_*' 'CLAUDE_*')
     EXEC_CMD=("$(require_cmd bash)")
 }
 
@@ -312,7 +357,11 @@ Options:
   --dev-bind PATH  Extra bind mount that keeps device access, for a device
                    node or directory such as /dev/dri (repeatable). --bind
                    shows a device inside the sandbox, but it cannot be opened.
-  --env KEY=VALUE  Extra environment variable (repeatable).
+  --env KEY=VALUE  Set an environment variable in the sandbox (repeatable).
+  --env NAME       Pass the host's NAME into the sandbox, if it is set; NAME
+                   may be a glob such as 'AWS_*' (repeatable). Only the
+                   variables in ENV_PASS are passed otherwise, see
+                   Environment below.
   --mask PATH      Replace PATH with an empty, read-only file or directory in
                    the sandbox, to hide secrets such as .env (repeatable).
                    PATH is relative to the working directory and may be a
@@ -350,9 +399,18 @@ Config:
        (default /etc/ai-bwrap), in sorted order.
     2. Per-user: \$AI_BWRAP_CONFIG (default ~/.config/ai-bwrap/config.sh).
   Use either to register custom \`agent_<name>\` functions or to extend
-  EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS and
-  MASK_PATHS, or to set NET_MODE / NET_ALLOW / NET_BLOCK / NET_HOST_PORTS (see
-  Network).
+  EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS,
+  ENV_PASS and MASK_PATHS, or to set NET_MODE / NET_ALLOW / NET_BLOCK /
+  NET_HOST_PORTS (see Network).
+
+Environment:
+  The sandbox gets only the host environment variables named in ENV_PASS:
+  terminal, locale, proxy and CA certificate settings and toolchain paths,
+  plus what the agent adds (claude: ANTHROPIC_* and CLAUDE_*, opencode:
+  OPENCODE_*, grok: GROK_* and XAI_*, agy: AGY_* and GEMINI_*). Everything
+  else, such as tokens in your shell, stays outside. Add names or globs with
+  --env NAME or ENV_PASS+=(NAME) in the config; ENV_PASS+=('*') passes
+  everything.
 
 Masks:
   --mask and MASK_PATHS cover only paths that exist when the sandbox starts.
@@ -408,6 +466,28 @@ EXTRA_RO_BINDS=()   # extra read-only binds  (from config and/or --ro-bind)
 EXTRA_DEV_BINDS=()  # extra device binds     (from config and/or --dev-bind)
 EXTRA_ENV_VARS=()   # extra KEY=VALUE env vars (from config and/or --env)
 MASK_PATHS=()       # paths/globs in the working dir to mask (config and/or --mask)
+
+# The host environment variables that reach the sandbox: names or bash glob
+# patterns. Everything else is removed, tokens and keys in the user's shell
+# above all. Agents append what they need (their API key, their settings), so
+# do --env NAME and the config. Not here on purpose: DISPLAY, WAYLAND_DISPLAY
+# and XDG_RUNTIME_DIR (the sandbox has no display and an empty /run),
+# SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS, and the remote-control sockets
+# some terminals advertise (KITTY_LISTEN_ON, WEZTERM_UNIX_SOCKET, ...).
+ENV_PASS=(
+    HOME PATH PWD USER LOGNAME SHELL
+    TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION TERMINFO TERMINFO_DIRS
+    VTE_VERSION KONSOLE_VERSION KITTY_WINDOW_ID WT_SESSION TMUX TMUX_PANE STY
+    NO_COLOR FORCE_COLOR
+    LANG LANGUAGE 'LC_*' TZ
+    EDITOR VISUAL PAGER
+    SSH_CONNECTION SSH_CLIENT SSH_TTY
+    http_proxy https_proxy ftp_proxy all_proxy no_proxy
+    HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY
+    SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE
+    'NVM_*' PYENV_ROOT CARGO_HOME RUSTUP_HOME GOPATH GOROOT JAVA_HOME
+    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+)
 
 GIT_RW=false
 USE_OVERLAY=false
@@ -520,7 +600,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --env)
-            [[ $# -ge 2 ]] || die "--env requires a KEY=VALUE argument"
+            [[ $# -ge 2 ]] || die "--env requires a KEY=VALUE or NAME argument"
             EXTRA_ENV_VARS+=("$2")
             shift 2
             ;;
@@ -1222,10 +1302,16 @@ done
 for d in ${EXTRA_DEV_BINDS[@]+"${EXTRA_DEV_BINDS[@]}"}; do
     SANDBOX_EXTRA+=(--dev-bind-try "$d" "$d")
 done
+# KEY=VALUE sets a variable; a bare NAME (or glob) passes the host's own, by
+# adding it to ENV_PASS, so that its value is never on a command line.
 for kv in ${EXTRA_ENV_VARS[@]+"${EXTRA_ENV_VARS[@]}"}; do
+    if [[ "$kv" != *=* ]]; then
+        ENV_PASS+=("$kv")
+        continue
+    fi
     key="${kv%%=*}"
     value="${kv#*=}"
-    [[ -n "$key" ]] || die "invalid env var: '$kv' (expected KEY=VALUE)"
+    [[ -n "$key" ]] || die "invalid env var: '$kv' (expected KEY=VALUE or NAME)"
     SANDBOX_EXTRA+=(--setenv "$key" "$value")
 done
 BWRAP_ARGS+=(${SANDBOX_EXTRA[@]+"${SANDBOX_EXTRA[@]}"})
@@ -1454,9 +1540,15 @@ terminal_is_ours() {
 
 FULL_CMD=(${NET_PREFIX[@]+"${NET_PREFIX[@]}"} bwrap "${BWRAP_ARGS[@]}" -- "${EXEC_CMD[@]}" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"})
 
+# From here on, only what ENV_PASS names is in the environment of what we run.
+filter_env
+
 if [[ "$DRY_RUN" == true ]]; then
     printf '%q ' "${FULL_CMD[@]}"
     printf '\n'
+    # After the command, so its first line stays the command to copy. Names
+    # only: the values may be secrets.
+    err "host environment passed: $(compgen -e | sort | paste -sd' ' -)"
     overlay_rm_scratch "$SCRATCH"
     exit 0
 fi

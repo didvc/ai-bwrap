@@ -5,7 +5,8 @@ requires none
 
 # Fake binaries for the agents, first on PATH, so the checks below run on any
 # machine, whatever is installed. The fake opencode reports the major version
-# its agent expects: 1.x, or 2.x with STUB_OPENCODE_VERSION (dry_run_agent).
+# its agent expects: 1.x, or 2.x with STUB_OPENCODE_VERSION (dry_run_agent),
+# which the version check only gets if it is passed into the sandbox.
 stub_agents() {
     mkdir -p stubs
     printf '#!/bin/sh\nexit 0\n' > stubs/claude
@@ -28,7 +29,7 @@ stubbed_agents() {
 # dry_run, with the fake opencode reporting 2.x for opencode2.
 dry_run_agent() {
     if [[ "$1" == opencode2 ]]; then
-        STUB_OPENCODE_VERSION=2.0.0 dry_run "$@"
+        STUB_OPENCODE_VERSION=2.0.0 dry_run "$@" --env STUB_OPENCODE_VERSION
     else
         dry_run "$@"
     fi

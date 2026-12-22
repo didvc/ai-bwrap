@@ -170,3 +170,13 @@ test_dry_run_does_not_execute_anything() {
     assert_status 0 "$status" "dry-run should exit cleanly"
     [[ ! -e canary ]] || fail "--dry-run must not run the agent"
 }
+
+test_dry_run_names_the_environment_it_passes() {
+    AI_BWRAP_TEST_PASSED=1 dry_run bash --env AI_BWRAP_TEST_PASSED
+    assert_contains "$output" "host environment passed:" "dry run must list the environment"
+    assert_contains "$output" "AI_BWRAP_TEST_PASSED" "a passed name must be listed"
+    assert_not_contains "$output" "--setenv AI_BWRAP_TEST_PASSED" \
+        "a passed value must not go on the command line"
+    AI_BWRAP_TEST_HIDDEN=1 dry_run bash
+    assert_not_contains "$output" "AI_BWRAP_TEST_HIDDEN" "an unlisted name must not be passed"
+}

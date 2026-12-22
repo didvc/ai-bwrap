@@ -12,6 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   directory with empty, read-only stand-ins, to hide secrets such as `.env`.
   Bash globs (`'.env.*'`, `'**/*.pem'`); only paths that exist at start are
   masked.
+- `--env NAME` (without `=VALUE`) passes the host's variable `NAME`, or every
+  variable matching a glob, into the sandbox; so does `ENV_PASS` in the
+  config. The value never goes on a command line.
 - `--net internet`: public internet only. The sandbox gets its own network
   namespace behind pasta (package `passt`) with an nftables filter that blocks
   private, link-local, CGNAT, multicast and reserved ranges, every subnet the
@@ -84,6 +87,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   accident, but is no barrier against an agent set on escaping: the
   repository's `config` is writable, as many git commands need it to be. The
   README's "Git" section lists the limits.
+- The sandbox no longer inherits the whole environment, only the variables
+  named in `ENV_PASS`: terminal, locale, proxy and CA settings, toolchain
+  paths, git author/committer, plus the agent's own (`ANTHROPIC_*` and
+  `CLAUDE_*` for claude, `OPENCODE_*` for opencode, `GROK_*` and `XAI_*` for
+  grok, `AGY_*` and `GEMINI_*` for agy). Tokens and keys in your shell stay
+  outside. Pass more with `--env NAME` or `ENV_PASS+=(...)`;
+  `ENV_PASS+=('*')` restores the old behaviour. `--dry-run` lists the names
+  that pass.
 - Git metadata (`.git`) is mounted read-only by default — the agent can edit
   tracked files but not commit, stash, or switch branches. In linked worktrees
   and repo subdirectories, the repository's common git directory is mounted

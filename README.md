@@ -68,7 +68,8 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | `--bind DIR` | Extra read-write bind mount (repeatable). |
 | `--ro-bind DIR` | Extra read-only bind mount (repeatable). |
 | `--dev-bind PATH` | Extra bind mount that keeps device access, for a device node or directory such as `/dev/dri` (repeatable). A device passed with `--bind` is visible in the sandbox but cannot be opened. |
-| `--env KEY=VALUE` | Extra environment variable (repeatable). |
+| `--env KEY=VALUE` | Set an environment variable in the sandbox (repeatable). |
+| `--env NAME` | Pass the host's variable `NAME` into the sandbox, if it is set; a glob such as `'AWS_*'` works too (repeatable). See [Environment](#environment). |
 | `--mask PATH` | Replace `PATH` with an empty, read-only file or directory, to hide secrets such as `.env` (repeatable). Relative to the working directory; a glob such as `'.env.*'` or `'**/*.pem'` works too. See [Masking secrets](#masking-secrets-in-the-project). |
 | `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)), `allowlist` (only the listed destinations, see [Allowlist](#allowlist---net-allowlist)) or `none` (no network at all). |
 | `--net-allow ADDR` | With `--net internet`: let one private destination through anyway; with `--net allowlist`: a destination that is reachable at all (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
@@ -85,6 +86,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | Files outside `$PWD` | Not visible (no bind) |
 | `~/.ssh`, `~/.aws`, secrets, other projects | Not mounted |
 | `$HOME` (other than passed-through dirs) | Empty virtual dir |
+| Environment variables (tokens and keys in your shell) | Not passed, except the ones in `ENV_PASS`, see [Environment](#environment) |
 | Secrets inside the project (`.env`, keys) | Readable, unless masked with `--mask` |
 | Physical block devices (`/dev/sda`, …) | Not present |
 | Other host devices (GPUs, USB, …) | Not present, unless passed with `--dev-bind` |
@@ -96,7 +98,20 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 
 Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git` (read-only, unless `--git-rw`), `~/.gitconfig`, `~/.config/gh`, `$NVM_DIR`, `~/.pyenv`, `~/.local/bin`, `~/.npm` (rw), `~/.cargo` (rw), `/usr`, `/etc`.
 
-Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`). See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
+Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`) and the environment variables it needs. See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
+
+### Environment
+
+The sandbox does not get your shell's environment, only the variables named in `ENV_PASS`: terminal, locale, proxy and CA certificate settings, toolchain paths, git author and committer, plus what the agent adds: `ANTHROPIC_*` and `CLAUDE_*` for `claude` (and `bash`), `OPENCODE_*` for the OpenCode agents, `GROK_*` and `XAI_*` for `grok`, `AGY_*` and `GEMINI_*` for `agy`. Tokens and keys in your shell (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, other providers' API keys, ...) stay outside. `ai-bwrap <agent> --dry-run` lists the names that pass.
+
+Pass more with `--env NAME`, or in the config:
+
+```sh
+ENV_PASS+=( OPENROUTER_API_KEY 'AWS_*' )
+ENV_PASS+=( '*' )     # everything, as before
+```
+
+Values passed this way never appear on a command line, where other users of the machine could read them with `ps`; `--env KEY=VALUE` does put its value on bwrap's command line. For Claude Code, settings can also go into the `"env"` block of `~/.claude/settings.json`, which is inside the sandbox. OpenCode keeps provider keys from `opencode auth login` in `~/.local/share/opencode`, which is passed through; a provider key that only lives in your shell needs `--env` or `ENV_PASS`.
 
 ### Masking secrets in the project
 
@@ -143,6 +158,7 @@ An agent is just a function named `agent_<name>` that declares its binds and the
 # ~/.config/ai-bwrap/config.sh
 agent_aider() {
     AGENT_BINDS+=( --bind-try "$HOME/.aider" "$HOME/.aider" )
+    ENV_PASS+=( 'AIDER_*' OPENAI_API_KEY )
     EXEC_CMD=("$(require_cmd aider)")
 }
 
@@ -166,7 +182,7 @@ EXTRA_DEV_BINDS+=( /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm )
 EXTRA_RO_BINDS+=( /sys/module/nvidia /sys/module/nvidia_uvm )
 ```
 
-The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), `EXTRA_ENV_VARS` (`KEY=VALUE` pairs) and `MASK_PATHS` (see [Masking secrets](#masking-secrets-in-the-project)). `ai-bwrap --list` shows custom agents alongside the built-ins.
+The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), `EXTRA_ENV_VARS` (`KEY=VALUE` pairs, or a `NAME` to pass), `ENV_PASS` (host variables to pass, see [Environment](#environment)) and `MASK_PATHS` (see [Masking secrets](#masking-secrets-in-the-project)). An agent function appends to `AGENT_BINDS` and `ENV_PASS`. `ai-bwrap --list` shows custom agents alongside the built-ins.
 
 ## Network
 
