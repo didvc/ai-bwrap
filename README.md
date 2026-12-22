@@ -156,6 +156,10 @@ NET_ALLOW+=( 10.0.0.6:8000-8099 )   # a port range: LOW-HIGH, both ends included
 
 `--net host` or `--no-net` on the command line override `NET_MODE`. An allowed address is open to anything on the given port (or all ports), so keep `NET_ALLOW` narrow.
 
+## Checking what runs sandboxed
+
+To see which AI agents are running and whether each one is sandboxed, run `scripts/check-sandboxed.py` in a normal terminal on the host. It looks for Claude Code, OpenCode, Codex, Gemini, Grok, Aider and other known agents (the `AGENTS` list in the script), lists every match with its network (own or the host's) and the sandbox it belongs to, for OpenCode also its kind (client, private server, shared service), and exits with status 1 if any of them runs outside a sandbox. Pass names to check only those, e.g. `scripts/check-sandboxed.py opencode`. It finds agents by name only, so it can miss one started in an unusual way or installed under another name; `scripts/check-sandboxed.py --help` lists the cases.
+
 ## Security notes
 
 `bwrap` uses Linux namespaces, the host kernel is shared. This is stronger isolation than running an agent directly, and lighter than a VM. For everyday development it's a practical tradeoff, but be aware:

@@ -16,6 +16,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   blocks via `NET_BLOCK`, default mode via `NET_MODE` in the config.
   `--net host` (default) and `--net none` (= `--no-net`) name the other modes.
   Entries may name a port or a port range (`IP:LOW-HIGH`).
+- `scripts/check-sandboxed.py`: lists running AI agent processes (Claude
+  Code, OpenCode, Codex, Gemini, ...) and whether each one runs in a
+  sandbox; exit status 1 if any does not.
 - Multi-agent sandbox wrapper with built-in agents: `claude`, `opencode`,
   `grok`, and `bash` (aliases `cc`, `oc`).
 - Extensible agent registry — define `agent_<name>` functions in
