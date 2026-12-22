@@ -44,7 +44,7 @@ chmod +x ~/.local/bin/ai-bwrap
 ai-bwrap <agent> [options] [-- agent args...]
 ```
 
-Built-in agents: `agy`, `claude`, `opencode`, `grok`, `bash` (aliases: `cc` → claude, `oc` → opencode).
+Built-in agents: `agy`, `claude`, `opencode`, `opencode2` (experimental, see [OpenCode 2](#opencode-2)), `grok`, `bash` (aliases: `cc` → claude, `oc` → opencode, `oc2` → opencode2).
 
 ```sh
 cd /path/to/your/project
@@ -69,8 +69,9 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | `--ro-bind DIR` | Extra read-only bind mount (repeatable). |
 | `--dev-bind PATH` | Extra bind mount that keeps device access, for a device node or directory such as `/dev/dri` (repeatable). A device passed with `--bind` is visible in the sandbox but cannot be opened. |
 | `--env KEY=VALUE` | Extra environment variable (repeatable). |
-| `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)) or `none`. |
-| `--net-allow ADDR` | With `--net internet`: let one private destination through anyway (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
+| `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)), `allowlist` (only the listed destinations, see [Allowlist](#allowlist---net-allowlist)) or `none` (no network at all). |
+| `--net-allow ADDR` | With `--net internet`: let one private destination through anyway; with `--net allowlist`: a destination that is reachable at all (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
+| `--net-host-port PORT` | With `--net internet` or `allowlist`: forward `PORT` on the sandbox's localhost to the same port on the host's localhost, TCP and UDP (repeatable; `LOW-HIGH` for a range). For a service listening only on the host's `127.0.0.1`, e.g. a database in a local container. |
 | `--no-net` | Same as `--net none`. |
 | `--dry-run` | Print the `bwrap` command that would run, then exit. |
 | `--list` | List available agents. |
@@ -95,6 +96,25 @@ Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git`
 
 Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`). See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
 
+## OpenCode 2
+
+OpenCode 2.x works differently from 1.x: tools (shell, file edits) no longer run in the program you start, but in a server process. By default every OpenCode client finds and connects to one shared background service per user (registered in `~/.local/state/opencode/service.json`, listening on `127.0.0.1:49374`). A sandboxed client that reached a service running outside the sandbox would run every tool there, unsandboxed, with no sign of it.
+
+The experimental `opencode2` agent (alias `oc2`) prevents that:
+
+- it starts OpenCode with `--standalone`, so the client runs a private server inside the sandbox, which dies with it;
+- `~/.local/state/opencode` is an empty tmpfs in the sandbox, so it neither finds the host's service nor registers its own private one where host clients or other sandboxes would pick it up. Anything else V2 keeps there is gone after each run too (under `opencode`, V1, the directory is kept);
+- no server password from the host's environment reaches the sandbox; the private server gets a random one from OpenCode itself on every start.
+
+```sh
+ai-bwrap oc2 --net internet           # recommended: also cuts off the host's service port
+OPENCODE2_BIN=~/.opencode2/bin/opencode ai-bwrap oc2   # a V2 binary installed next to V1
+```
+
+The OpenCode installer puts either version into `~/.opencode`, so only one fits there. To keep both, install V2 elsewhere, e.g. in `~/.opencode2`, and point `OPENCODE2_BIN` at its binary. Only that file is bound into the sandbox, so it must be self-contained, as the installer's binary is; for one that needs files next to it, also bind its directory with `--ro-bind`.
+
+Both versions install the command `opencode`, so `opencode` and `opencode2` ask the binary for its version and refuse the wrong one: running V2 the V1 way would be exactly the escape described above. The version is checked inside a throwaway sandbox that sees what the agent's sandbox will see, read-only and without network, so the binary never runs with more access than in the sandbox; one installed where the sandbox cannot see it is reported right away (bind its directory with `--ro-bind`). If the binary reports no version, as a development build may, `opencode` warns and takes it for 1.x, while `opencode2` refuses it. Config, sessions and cache (`~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode`) are shared between the two agents.
+
 ## Custom agents
 
 An agent is just a function named `agent_<name>` that declares its binds and the command to run. Define your own in `~/.config/ai-bwrap/config.sh` (override with `$AI_BWRAP_CONFIG`), no need to edit the wrapper:
@@ -112,10 +132,18 @@ EXTRA_RO_BINDS+=( "$HOME/reference-repos" )
 # Set extra environment variables shared by all agents:
 EXTRA_ENV_VARS+=( 'FOO=bar' 'API_BASE=https://example.com' )
 
+# Warning: GPU access widens the attack surface for a malicious agent, as the
+# GPU's kernel driver becomes reachable from the sandbox (see Security notes).
 # Let agents use the GPU (here: AMD with ROCm). The device nodes need a device
 # bind; the driver also reads /sys, and the toolchain lives in /opt/rocm:
 EXTRA_DEV_BINDS+=( /dev/kfd /dev/dri )
 EXTRA_RO_BINDS+=( /sys /opt/rocm )
+
+# Or NVIDIA with CUDA. /dev/nvidia-uvm only exists once the nvidia_uvm module
+# is loaded (e.g. `nvidia-modprobe -u -c0`). libcuda only checks the modules
+# in /sys, so the whole of /sys is not needed:
+EXTRA_DEV_BINDS+=( /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm )
+EXTRA_RO_BINDS+=( /sys/module/nvidia /sys/module/nvidia_uvm )
 ```
 
 The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), and `EXTRA_ENV_VARS` (`KEY=VALUE` pairs). `ai-bwrap --list` shows custom agents alongside the built-ins.
@@ -156,13 +184,36 @@ NET_ALLOW+=( 10.0.0.6:8000-8099 )   # a port range: LOW-HIGH, both ends included
 
 `--net host` or `--no-net` on the command line override `NET_MODE`. An allowed address is open to anything on the given port (or all ports), so keep `NET_ALLOW` narrow.
 
+The host's own localhost is not reachable through `NET_ALLOW`: `127.0.0.1` inside the sandbox is the sandbox's own loopback. To reach a service on the host's localhost, such as a database container published on `127.0.0.1:13306`, forward just that port:
+
+```sh
+ai-bwrap claude --net internet --net-host-port 13306
+# or in the config:
+NET_HOST_PORTS+=( 13306 )
+```
+
+Inside the sandbox, connect to `127.0.0.1:13306`. Use the address, not `localhost`: MySQL and MariaDB clients, for example, take `localhost` to mean their Unix socket. Every other port on the host stays closed.
+
+### Allowlist: `--net allowlist`
+
+`--net allowlist` is the same pasta + nftables setup as `--net internet`, but only the destinations in `NET_ALLOW` / `--net-allow` and `NET_HOST_PORTS` / `--net-host-port` are reachable; everything else is rejected, the public internet included. It needs at least one of them.
+
+```sh
+ai-bwrap claude --net allowlist --net-allow 10.0.0.5:3128 --env HTTPS_PROXY=http://10.0.0.5:3128
+ai-bwrap opencode --net allowlist --net-host-port 11434   # only a local LLM (Ollama) on the host
+```
+
+There is no DNS in this mode (a resolver would be a way out to anywhere), so allowed hosts are reached by address; a proxy resolves names on the agent's behalf.
+
+`--net none` (`--no-net`) always means no network at all, whatever `NET_ALLOW` holds. That cuts the agent off from its model too, a local one on the host's localhost included, so it is mostly useful with the `bash` agent and offline tools; give an agent its model with `--net allowlist` instead.
+
 ## Security notes
 
 `bwrap` uses Linux namespaces, the host kernel is shared. This is stronger isolation than running an agent directly, and lighter than a VM. For everyday development it's a practical tradeoff, but be aware:
 
 - The host kernel is shared; a kernel-level exploit could escape the sandbox.
 - Anything explicitly bind-mounted is reachable by the agent, so keep the passthrough list minimal.
-- A device passed with `--dev-bind` is talked to directly, driver and all: the agent can use it as freely as you can. Pass single devices rather than all of `/dev`.
+- A device passed with `--dev-bind` is talked to directly, driver and all: the agent can use it as freely as you can. Pass single devices rather than all of `/dev`. For a GPU this puts the vendor's kernel driver within the agent's reach, so keep it up to date. If the same GPU drives your display, a runaway job can freeze the desktop.
 - Do not pass `/var/run/docker.sock` through. Access to the Docker socket is equivalent to root on the host, so it removes the sandbox rather than extending it. If an agent needs Docker, run a filtering proxy in front of the socket and point `DOCKER_HOST` at the proxy.
 - Agents run with their own default permission behaviour; `ai-bwrap` adds no flags of its own. If you consider the sandbox boundary sufficient and want to skip in-app prompts, pass the agent's own flag, e.g. `ai-bwrap claude -- --dangerously-skip-permissions`.
 

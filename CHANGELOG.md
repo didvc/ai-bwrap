@@ -16,6 +16,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   blocks via `NET_BLOCK`, default mode via `NET_MODE` in the config.
   `--net host` (default) and `--net none` (= `--no-net`) name the other modes.
   Entries may name a port or a port range (`IP:LOW-HIGH`).
+- `--net-host-port PORT` / `NET_HOST_PORTS`: with `--net internet` (or
+  `allowlist`), forward single ports (or ranges) from the sandbox's localhost
+  to the host's, e.g. for a database container published on the host's
+  `127.0.0.1`.
+- `--net allowlist`: only the `NET_ALLOW` / `NET_HOST_PORTS` destinations are
+  reachable, no DNS (needs pasta and nft). `--net none` stays no network at
+  all.
+- `opencode2` agent (alias `oc2`, experimental) for OpenCode 2.x: runs with
+  `--standalone` (a private server inside the sandbox) and a private state
+  dir, so it neither uses nor registers in the host's shared OpenCode
+  service; server passwords from the host's environment are dropped.
+  `OPENCODE2_BIN` selects a V2 binary installed next to V1. `opencode` and
+  `opencode2` check the binary's major version (in a throwaway sandbox) and
+  refuse the wrong one; `opencode` only warns if the binary reports none.
 - Multi-agent sandbox wrapper with built-in agents: `claude`, `opencode`,
   `grok`, and `bash` (aliases `cc`, `oc`).
 - Extensible agent registry — define `agent_<name>` functions in
@@ -42,6 +56,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With the working directory reached through a symlink, `.git` was writable
+  in the sandbox despite being "read-only": the read-only bind went to the
+  resolved path, not to the one the agent uses. It now lands under the
+  working directory's own path.
+- In a linked worktree, `.git` is a file that names the git dir, and it was
+  writable: rewritten, it would point git on the host at a git dir of the
+  agent's choosing. It is read-only now.
 - Name resolution inside the sandbox on systems where `/etc/resolv.conf` is a
   symlink into `/run` (systemd-resolved, NetworkManager). `/run` is a private
   tmpfs in the sandbox, so the symlink dangled and the agent saw no nameserver

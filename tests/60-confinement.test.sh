@@ -160,3 +160,16 @@ test_default_run_keeps_the_host_interfaces() {
     local ifaces="${output//[!0-9]/}"
     [[ "${ifaces:-0}" -ge 1 ]] || fail "default run should see the host's interfaces"
 }
+
+# --------------------------------------------------------------------------- #
+# Git
+# --------------------------------------------------------------------------- #
+
+test_read_only_git_holds_through_a_symlinked_working_directory() {
+    mkdir real
+    (cd real && make_repo)
+    ln -s real link
+    cd link
+    in_sandbox 'touch .git/canary 2>/dev/null && echo WRITABLE || echo readonly'
+    assert_contains "$output" "readonly" ".git must be read-only at the path the agent uses"
+}

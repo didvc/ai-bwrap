@@ -58,3 +58,29 @@ test_no_unparsed_git_flag_leaks_into_the_bind() {
     assert_not_contains "$output" "--ro-bind .git" \
         "the git bind must be absolute, not relative"
 }
+
+test_linked_worktree_git_file_is_read_only() {
+    # A worktree's .git is a file naming its git dir; rewritten, it would
+    # point git on the host at a git dir of the agent's choosing.
+    mkdir repo wt-parent
+    cd repo
+    make_repo
+    git worktree add -q ../wt-parent/wt -b wt
+    cd ../wt-parent/wt
+    dry_run bash
+    assert_contains "$output" "--ro-bind $PWD/.git $PWD/.git" \
+        "the worktree's .git file must be read-only"
+}
+
+test_symlinked_working_directory_binds_git_where_the_sandbox_sees_it() {
+    # Regression: the bind went to the resolved path, which the agent does
+    # not use, so .git stayed writable at the path it does use.
+    mkdir real
+    (cd real && make_repo)
+    ln -s real link
+    local real="$PWD/real"
+    cd link
+    dry_run bash
+    assert_contains "$output" "--ro-bind $real/.git $PWD/.git" \
+        "the read-only bind must land under the working directory's own path"
+}
