@@ -15,7 +15,7 @@ test_git_dir_is_read_only_by_default() {
 test_git_rw_removes_the_read_only_bind() {
     make_repo
     dry_run bash --git-rw
-    assert_not_contains "$output" "--ro-bind $PWD/.git" "--git-rw must not ro-bind .git"
+    assert_not_contains "$output" "--ro-bind $PWD/.git $PWD/.git " "--git-rw must not ro-bind .git"
 }
 test_non_git_directory_gets_no_git_bind() {
     dry_run bash
@@ -83,4 +83,51 @@ test_symlinked_working_directory_binds_git_where_the_sandbox_sees_it() {
     dry_run bash
     assert_contains "$output" "--ro-bind $real/.git $PWD/.git" \
         "the read-only bind must land under the working directory's own path"
+}
+
+# --------------------------------------------------------------------------- #
+# What stays read-only even with --git-rw
+# --------------------------------------------------------------------------- #
+#
+# Git runs hooks outside the sandbox later, with the user's next commit. They
+# stay read-only where the sandbox could otherwise write them.
+
+test_git_rw_keeps_hooks_read_only() {
+    make_repo
+    dry_run bash --git-rw
+    assert_contains "$output" "--ro-bind $PWD/.git/hooks $PWD/.git/hooks" \
+        "--git-rw must keep .git/hooks read-only"
+    assert_not_contains "$output" "--ro-bind $PWD/.git/config" \
+        "git remote add, push -u and the like write to the config"
+}
+
+test_read_only_git_dir_needs_no_extra_binds() {
+    # Without --git-rw all of .git is read-only already.
+    make_repo
+    dry_run bash
+    assert_not_contains "$output" "--ro-bind $PWD/.git/hooks" "redundant hooks bind"
+}
+
+test_hooks_path_into_the_project_is_read_only() {
+    # husky and the like point core.hooksPath into the tree, where a read-only
+    # .git does not reach.
+    make_repo
+    mkdir .husky
+    git config core.hooksPath .husky
+    dry_run bash
+    assert_contains "$output" "--ro-bind $PWD/.husky $PWD/.husky" \
+        "a hooks dir in the project must be read-only"
+    dry_run bash --git-rw
+    assert_contains "$output" "--ro-bind $PWD/.husky $PWD/.husky" \
+        "... with --git-rw too"
+}
+
+test_hooks_path_outside_the_project_is_not_bound() {
+    # Out of the sandbox's reach anyway; binding it would only expose it.
+    make_repo
+    mkdir -p outside/hooks
+    mkdir w && mv .git file.txt w/ && cd w
+    git config core.hooksPath "$OLDPWD/outside/hooks"
+    dry_run bash --git-rw
+    assert_not_contains "$output" "outside/hooks" "a hooks dir outside must not be bound"
 }

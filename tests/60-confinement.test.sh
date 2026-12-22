@@ -194,3 +194,14 @@ test_read_only_git_holds_through_a_symlinked_working_directory() {
     in_sandbox 'touch .git/canary 2>/dev/null && echo WRITABLE || echo readonly'
     assert_contains "$output" "readonly" ".git must be read-only at the path the agent uses"
 }
+
+test_git_rw_can_commit_and_configure_but_not_change_hooks() {
+    make_repo
+    LAST_CMD='git commit -q --allow-empty -m inside && echo committed
+touch .git/hooks/pre-commit 2>/dev/null && echo HOOK-WRITTEN || echo hooks-readonly
+git config ai-bwrap.probe 1 2>/dev/null && echo config-written || echo CONFIG-READONLY'
+    inside --git-rw
+    assert_contains "$output" "committed" "--git-rw must still allow commits"
+    assert_contains "$output" "hooks-readonly" "hooks must stay read-only"
+    assert_contains "$output" "config-written" "git config must work, git remote and push -u need it"
+}

@@ -63,7 +63,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | Option | Description |
 |---|---|
 | `--branch [dir]` | Copy the current directory to a throwaway branch and run there instead. Without `[dir]`, a timestamped sibling directory is created. Your original tree is never touched. |
-| `--git-rw` | Allow writes to git metadata (`.git`): commit, stash, switch branches. By default `.git` is mounted read-only. Combines with `--overlay`, see below. |
+| `--git-rw` | Allow writes to git metadata (`.git`): commit, stash, switch branches. By default `.git` is mounted read-only. The hooks directory stays read-only even so, see [Git](#git). Combines with `--overlay`, see below. |
 | `--overlay` | Run the agent on a private copy-on-write view of the working directory (kernel overlayfs). When the agent exits you see a summary of what changed and are asked whether to write it back to the real directory; answering no leaves your tree untouched and discards the changes. Only the working directory is overlayed, an agent's own config/cache dirs are bound directly and their changes always persist. Git metadata follows `--git-rw`: by default `.git` stays a read-only mount on top of the overlay, with `--git-rw` it is overlayed too, so commits are written back (or discarded) along with the worktree changes. Mutually exclusive with `--branch`. Needs bubblewrap 0.11+ and the `attr` package. |
 | `--bind DIR` | Extra read-write bind mount (repeatable). |
 | `--ro-bind DIR` | Extra read-only bind mount (repeatable). |
@@ -227,6 +227,14 @@ There is no DNS in this mode (a resolver would be a way out to anywhere), so all
 
 `--net none` (`--no-net`) always means no network at all, whatever `NET_ALLOW` holds. That cuts the agent off from its model too, a local one on the host's localhost included, so it is mostly useful with the `bash` agent and offline tools; give an agent its model with `--net allowlist` instead.
 
+## Git
+
+`.git` is read-only by default: the agent can edit files, but not commit, stash or switch branches, and `git checkout .` keeps working as a way back. `--git-rw` makes it writable.
+
+Either way some paths stay read-only, wherever the agent could write them otherwise: the hooks directory (also where `core.hooksPath` points into the project, as with husky), and `.git` itself where it is a file (a linked worktree's pointer to its git dir). Git runs hooks when you next commit on the host, outside the sandbox.
+
+With `--git-rw` this stops an agent from installing hooks by accident (`pre-commit install`), but it is no barrier against an agent set on escaping. The repository's `config` stays writable, since `git remote add`, `git push -u` and `git switch` to a remote branch write to it, and it can name commands of its own (`core.fsmonitor`) or another hooks directory (`core.hooksPath`), which git then uses on the host. Without `--git-rw` that is not possible, but in any mode the agent can create a `.git` of its own in a subdirectory, which git uses when you run it there. And hooks that call project scripts (`npm test`, `make`) run whatever the agent wrote into them. Use `--overlay --git-rw` to review changes to `.git` before they are written back.
+
 ## Checking what runs sandboxed
 
 To see which AI agents are running and whether each one is sandboxed, run `scripts/check-sandboxed.py` in a normal terminal on the host. It looks for Claude Code, OpenCode, Codex, Gemini, Grok, Aider and other known agents (the `AGENTS` list in the script), lists every match with its network (own or the host's) and the sandbox it belongs to, for OpenCode also its kind (client, private server, shared service), and exits with status 1 if any of them runs outside a sandbox. Pass names to check only those, e.g. `scripts/check-sandboxed.py opencode`. It finds agents by name only, so it can miss one started in an unusual way or installed under another name; `scripts/check-sandboxed.py --help` lists the cases.
@@ -239,6 +247,7 @@ To see which AI agents are running and whether each one is sandboxed, run `scrip
 - Anything explicitly bind-mounted is reachable by the agent, so keep the passthrough list minimal.
 - A device passed with `--dev-bind` is talked to directly, driver and all: the agent can use it as freely as you can. Pass single devices rather than all of `/dev`. For a GPU this puts the vendor's kernel driver within the agent's reach, so keep it up to date. If the same GPU drives your display, a runaway job can freeze the desktop.
 - Do not pass `/var/run/docker.sock` through. Access to the Docker socket is equivalent to root on the host, so it removes the sandbox rather than extending it. If an agent needs Docker, run a filtering proxy in front of the socket and point `DOCKER_HOST` at the proxy.
+- Whatever the agent writes, you may run later, outside the sandbox: the project's build scripts, tests and package scripts, and the agent's own state, such as hooks in `~/.claude/settings.json` (run by Claude Code on the host too) or plugins in `~/.config/opencode`. Review what an agent changed before you run it, `--overlay` helps.
 - Agents run with their own default permission behaviour; `ai-bwrap` adds no flags of its own. If you consider the sandbox boundary sufficient and want to skip in-app prompts, pass the agent's own flag, e.g. `ai-bwrap claude -- --dangerously-skip-permissions`.
 
 See [SECURITY.md](SECURITY.md) for the vulnerability reporting process.

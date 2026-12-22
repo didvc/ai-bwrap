@@ -79,6 +79,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The hooks directory, also where `core.hooksPath` points into the project,
+  stays read-only under `--git-rw`. This stops hooks being installed by
+  accident, but is no barrier against an agent set on escaping: the
+  repository's `config` is writable, as many git commands need it to be. The
+  README's "Git" section lists the limits.
 - Git metadata (`.git`) is mounted read-only by default — the agent can edit
   tracked files but not commit, stash, or switch branches. In linked worktrees
   and repo subdirectories, the repository's common git directory is mounted

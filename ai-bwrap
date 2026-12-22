@@ -284,12 +284,13 @@ Options:
                    created. The agent never touches your original tree, and
                    you merge back yourself, with whatever tool you like.
   --git-rw         Allow writes to git metadata (.git): commit, stash, switch
-                   branches. By default .git is mounted read-only. Combines
+                   branches. By default .git is mounted read-only. The hooks
+                   directory stays read-only even so, see Git below. Combines
                    with --overlay: with --git-rw the .git dir is part of the
                    overlayed working directory, so commits are reviewed and
                    written back (or discarded) along with the worktree
-                   changes; without it .git stays a read-only mount on top of
-                   the union.
+                   changes; without it .git stays a read-only mount on top
+                   of the union.
   --overlay        Run the agent on a private copy-on-write view of the
                    working directory (kernel overlayfs). When the agent exits
                    you see a summary of what changed and are asked whether to
@@ -359,6 +360,18 @@ Masks:
   agent runs (an editor saving through a temporary file, say) is visible
   again; mask the directory instead. A file tracked by git can still be read
   from the history. --dry-run shows what is masked.
+
+Git:
+  With or without --git-rw, the hooks directory is read-only (core.hooksPath
+  included, if it points into the project), and so is .git where it is a file
+  (a linked worktree). That stops an agent from installing hooks by accident
+  (pre-commit install), which you would run outside the sandbox with your
+  next commit. Without --git-rw that is part of a read-only .git; with
+  --git-rw it is no barrier against an agent that means to escape: it can
+  write the repository's config, which can name commands to run and another
+  hooks directory. In any mode an agent can create a .git of its own in a
+  subdirectory, which git uses when you run it there, and hooks that call
+  project scripts (npm test, make) run whatever the agent wrote into those.
 
 Network:
   --net internet gives the sandbox its own network namespace, connected to the
@@ -830,11 +843,25 @@ fi
 #
 # This is deliberately emitted *after* the working directory mount above, so it
 # also applies in --overlay mode: the ro-bind lands on top of the union and
-# keeps .git read-only there too. With --git-rw no bind is added at all, so in
-# overlay mode .git is simply part of the overlayed tree — commits land in the
-# upperdir and are reviewed and written back (or discarded) together with the
-# rest of the changes. The two options are independent; only --branch and
-# --overlay are mutually exclusive.
+# keeps .git read-only there too. With --git-rw the git dir gets no bind of its
+# own, so in overlay mode .git is simply part of the overlayed tree — commits
+# land in the upperdir and are reviewed and written back (or discarded)
+# together with the rest of the changes. The two options are independent; only
+# --branch and --overlay are mutually exclusive.
+#
+# Either way the hooks directory (wherever core.hooksPath points) stays
+# read-only where it lies in the writable working directory, and so does .git
+# itself where it is a file (a linked worktree's pointer to its git dir): git
+# runs hooks outside the sandbox later. Without --git-rw that only adds
+# core.hooksPath pointing into the project (husky, say) to a .git that is
+# read-only anyway. With --git-rw it stops hooks being installed by accident,
+# but is no barrier against an agent set on escaping: the config stays
+# writable, since everyday commands (git remote add, git push -u, git switch
+# to a remote branch) write to it, and it can name commands to run and
+# another hooks directory. Even read-only it would not hold: the top of .git
+# has to be writable for commits, and a new .git/commondir there makes git
+# read a config elsewhere. Say so rather than suggest
+# more (see "Git" in --help).
 
 # Where the sandbox sees host path $1, a canonical path: below the working
 # directory, at the working directory's own path, because the sandbox mounts
@@ -875,17 +902,26 @@ git_path_abs() {
 }
 
 WORK_REAL="$(cd -- "$WORK_DIR" && pwd -P)"
-if [[ "$GIT_RW" == false ]] && git -C "$WORK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if git -C "$WORK_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     GIT_COMMON_DIR="$(git_path_abs "$(git -C "$WORK_DIR" rev-parse --git-common-dir)")" ||
         die "cannot resolve the repository's git directory from $WORK_DIR"
-    BWRAP_ARGS+=(--ro-bind "$GIT_COMMON_DIR" "$(sandbox_path "$GIT_COMMON_DIR")")
-    # A linked worktree's .git is a file in the working directory that names
-    # its git dir: rewritten, it would point git on the host at a git dir of
-    # the agent's choosing.
-    git_top="$(git -C "$WORK_DIR" rev-parse --show-toplevel)"
-    if [[ -f "$git_top/.git" && "$git_top/.git" == "$WORK_REAL"/* ]]; then
-        BWRAP_ARGS+=(--ro-bind "$git_top/.git" "$(sandbox_path "$git_top/.git")")
+    if [[ "$GIT_RW" == false ]]; then
+        BWRAP_ARGS+=(--ro-bind "$GIT_COMMON_DIR" "$(sandbox_path "$GIT_COMMON_DIR")")
     fi
+    git_protect=()
+    # core.hooksPath, if set, or the hooks dir in the common git dir.
+    git_hooks="$(git -C "$WORK_DIR" rev-parse --git-path hooks)"
+    git_hooks="$(git_path_abs "$git_hooks")" && git_protect+=("$git_hooks")
+    git_top="$(git -C "$WORK_DIR" rev-parse --show-toplevel)"
+    [[ -f "$git_top/.git" ]] && git_protect+=("$git_top/.git")
+    for p in ${git_protect[@]+"${git_protect[@]}"}; do
+        # Only what the sandbox can write to: what lies in the working
+        # directory, and with a read-only git dir is not in that.
+        [[ -e "$p" && "$p" == "$WORK_REAL"/* ]] || continue
+        [[ "$GIT_RW" == false && ( "$p" == "$GIT_COMMON_DIR" || "$p" == "$GIT_COMMON_DIR"/* ) ]] &&
+            continue
+        BWRAP_ARGS+=(--ro-bind "$p" "$(sandbox_path "$p")")
+    done
 fi
 
 # --------------------------------------------------------------------------- #
