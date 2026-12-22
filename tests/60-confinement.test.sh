@@ -162,6 +162,27 @@ test_default_run_keeps_the_host_interfaces() {
 }
 
 # --------------------------------------------------------------------------- #
+# Masks
+# --------------------------------------------------------------------------- #
+
+test_masked_file_is_empty_and_read_only_inside() {
+    printf 'SECRET=1\n' > .env
+    LAST_CMD='printf "[%s]" "$(cat .env)"; echo x > .env 2>/dev/null && echo WRITABLE || echo readonly'
+    inside --mask .env
+    assert_contains "$output" "[]" "a masked file must read as empty"
+    assert_contains "$output" "readonly" "a masked file must not be writable"
+    assert_eq "SECRET=1" "$(cat .env)" "the real file must be untouched"
+}
+
+test_masked_directory_is_empty_and_read_only_inside() {
+    mkdir secrets && printf 'k\n' > secrets/key
+    LAST_CMD='ls -A secrets | wc -l; touch secrets/x 2>/dev/null && echo WRITABLE || echo readonly'
+    inside --mask secrets
+    assert_contains "$output" "0" "a masked directory must look empty"
+    assert_contains "$output" "readonly" "a masked directory must not be writable"
+}
+
+# --------------------------------------------------------------------------- #
 # Git
 # --------------------------------------------------------------------------- #
 

@@ -76,22 +76,23 @@ agent_claude() {
 # shared service on the host. So each agent asks the binary for its version
 # and refuses the wrong major. The question is asked inside a throwaway
 # sandbox that sees what the agent's sandbox will see, read-only: the common
-# mounts (SANDBOX_BASE), the working directory, the user's extra binds
-# (SANDBOX_EXTRA) and the agent's own (AGENT_BINDS so far), with every
-# writable bind made read-only and the root remounted read-only at the end.
-# Like the sandbox proper it hides the rest of $HOME, and /run with the
-# session bus and other service sockets in it; on top of that it has no
-# network and no terminal, and the XDG directories point into its private
-# /tmp, so whatever the binary writes on startup lands there and is gone
-# afterwards. So the binary never runs with more access than in the sandbox,
-# not even for --version, and one installed where the sandbox cannot see it
-# is reported here rather than failing to start later.
+# mounts (SANDBOX_BASE), the working directory with its masks (MASK_ARGS),
+# the user's extra binds (SANDBOX_EXTRA) and the agent's own (AGENT_BINDS so
+# far), with every writable bind made read-only and the root remounted
+# read-only at the end. Like the sandbox proper it hides the rest of $HOME,
+# and /run with the session bus and other service sockets in it; on top of
+# that it has no network and no terminal, and the XDG directories point into
+# its private /tmp, so whatever the binary writes on startup lands there and
+# is gone afterwards. So the binary never runs with more access than in the
+# sandbox, not even for --version, and one installed where the sandbox cannot
+# see it is reported here rather than failing to start later.
 # Prints the major version of the opencode binary $1, or nothing (and says so
 # on stderr) if the binary reports none, as a development build may.
 # shellcheck disable=SC2329,SC2317  # only called from the agent functions
 opencode_major() {
     local bin="$1" out arg probe=(--unshare-all --die-with-parent --new-session)
     for arg in "${SANDBOX_BASE[@]}" --ro-bind "$WORK_DIR" "$WORK_DIR" \
+        ${MASK_ARGS[@]+"${MASK_ARGS[@]}"} \
         ${SANDBOX_EXTRA[@]+"${SANDBOX_EXTRA[@]}"} \
         ${AGENT_BINDS[@]+"${AGENT_BINDS[@]}"}; do
         case "$arg" in
@@ -311,6 +312,11 @@ Options:
                    node or directory such as /dev/dri (repeatable). --bind
                    shows a device inside the sandbox, but it cannot be opened.
   --env KEY=VALUE  Extra environment variable (repeatable).
+  --mask PATH      Replace PATH with an empty, read-only file or directory in
+                   the sandbox, to hide secrets such as .env (repeatable).
+                   PATH is relative to the working directory and may be a
+                   glob: '.env.*', '**/*.pem'. Only what exists at start is
+                   masked, see Masks below.
   --net MODE       Network access: host (default; the host's network as is),
                    internet (public internet only, local networks blocked),
                    allowlist (only the NET_ALLOW / NET_HOST_PORTS
@@ -343,8 +349,16 @@ Config:
        (default /etc/ai-bwrap), in sorted order.
     2. Per-user: \$AI_BWRAP_CONFIG (default ~/.config/ai-bwrap/config.sh).
   Use either to register custom \`agent_<name>\` functions or to extend
-  EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS, or to set
-  NET_MODE / NET_ALLOW / NET_BLOCK / NET_HOST_PORTS (see Network).
+  EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS and
+  MASK_PATHS, or to set NET_MODE / NET_ALLOW / NET_BLOCK / NET_HOST_PORTS (see
+  Network).
+
+Masks:
+  --mask and MASK_PATHS cover only paths that exist when the sandbox starts.
+  A file created later is not masked, and one the host replaces while the
+  agent runs (an editor saving through a temporary file, say) is visible
+  again; mask the directory instead. A file tracked by git can still be read
+  from the history. --dry-run shows what is masked.
 
 Network:
   --net internet gives the sandbox its own network namespace, connected to the
@@ -380,6 +394,7 @@ EXTRA_BINDS=()      # extra read-write binds (from config and/or --bind)
 EXTRA_RO_BINDS=()   # extra read-only binds  (from config and/or --ro-bind)
 EXTRA_DEV_BINDS=()  # extra device binds     (from config and/or --dev-bind)
 EXTRA_ENV_VARS=()   # extra KEY=VALUE env vars (from config and/or --env)
+MASK_PATHS=()       # paths/globs in the working dir to mask (config and/or --mask)
 
 GIT_RW=false
 USE_OVERLAY=false
@@ -494,6 +509,11 @@ while [[ $# -gt 0 ]]; do
         --env)
             [[ $# -ge 2 ]] || die "--env requires a KEY=VALUE argument"
             EXTRA_ENV_VARS+=("$2")
+            shift 2
+            ;;
+        --mask)
+            [[ $# -ge 2 ]] || die "--mask requires a path argument"
+            MASK_PATHS+=("$2")
             shift 2
             ;;
         --git-rw)
@@ -867,6 +887,66 @@ if [[ "$GIT_RW" == false ]] && git -C "$WORK_DIR" rev-parse --is-inside-work-tre
         BWRAP_ARGS+=(--ro-bind "$git_top/.git" "$(sandbox_path "$git_top/.git")")
     fi
 fi
+
+# --------------------------------------------------------------------------- #
+# Masks (--mask, MASK_PATHS)
+# --------------------------------------------------------------------------- #
+#
+# Each path a mask names is covered with an empty, read-only stand-in: a file
+# with an empty file, a directory with an empty tmpfs remounted read-only. The
+# agent sees that the path exists, but not what is in it, and cannot write
+# there or remove it (a mount point is busy). Emitted after the working
+# directory and the git binds, so they land on top of those, and of the
+# --overlay union too, where the masked paths exist in the lower tree and the
+# upperdir gets nothing from them.
+#
+# The patterns are matched once, at start. A path created later is not
+# covered, and the mount sits on the file the path named at start: a host
+# process that replaces the file (write a temporary file, rename it over)
+# leaves the agent seeing the new one. A mask on the directory covers what
+# changes inside it. A dangling symlink is skipped: bwrap would create its
+# target as the mount point, in the project.
+
+# The existing paths pattern $1 names: relative to the working directory
+# unless absolute, a bash glob in which ** spans directories (globstar) and *
+# matches dotfiles too. IFS is empty, so only the glob is expanded, and a
+# space in the working directory's path does not split it.
+mask_matches() {
+    (
+        shopt -s nullglob dotglob globstar
+        IFS=
+        local m
+        if [[ "$1" == /* ]]; then
+            for m in $1; do [[ -e "$m" ]] && printf '%s\n' "$m"; done
+        else
+            for m in "$WORK_DIR"/$1; do [[ -e "$m" ]] && printf '%s\n' "$m"; done
+        fi
+    )
+}
+
+MASK_ARGS=()
+if ((${#MASK_PATHS[@]})); then
+    # The empty file every masked file is covered with. Put in place with a
+    # rename, so that nothing planted at its name (a symlink, say, by an agent
+    # that can write to ~/.cache) is followed or kept.
+    JAIL_CACHE="${AI_BWRAP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ai-bwrap}"
+    MASK_EMPTY="$JAIL_CACHE/mask-empty"
+    (umask 077 && mkdir -p -- "$JAIL_CACHE" &&
+        tmp="$(mktemp -- "$MASK_EMPTY.XXXXXX")" && mv -fT -- "$tmp" "$MASK_EMPTY") ||
+        die "cannot create $MASK_EMPTY (AI_BWRAP_CACHE)"
+    for pat in "${MASK_PATHS[@]}"; do
+        [[ -n "$pat" ]] || die "--mask needs a path, not an empty string"
+        mapfile -t mask_hits < <(mask_matches "$pat")
+        for m in ${mask_hits[@]+"${mask_hits[@]}"}; do
+            if [[ -d "$m" ]]; then
+                MASK_ARGS+=(--tmpfs "$m" --remount-ro "$m")
+            else
+                MASK_ARGS+=(--ro-bind "$MASK_EMPTY" "$m")
+            fi
+        done
+    done
+fi
+BWRAP_ARGS+=(${MASK_ARGS[@]+"${MASK_ARGS[@]}"})
 
 # --------------------------------------------------------------------------- #
 # Network

@@ -77,15 +77,18 @@ test_version_formats() {
 
 test_version_check_is_confined() {
     # The stub reports a version only if the check confines it like the
-    # sandbox proper, read-only and offline; otherwise it names what it could
-    # reach, and the check, and so the dry run, fails. /proc/net/dev, unlike
-    # /sys/class/net, shows the reader's own network namespace.
+    # sandbox proper, read-only and offline, with the masks of the sandbox;
+    # otherwise it names what it could reach, and the check, and so the dry
+    # run, fails. /proc/net/dev, unlike /sys/class/net, shows the reader's
+    # own network namespace.
     local secret
     secret="$(mktemp "$HOME/.ai-bwrap-test.XXXXXX")"
+    printf 'SECRET=1\n' > .env
     mkdir -p stubs
     cat > stubs/opencode <<STUB
 #!/bin/sh
 [ -e "$secret" ] && { echo "sees-home"; exit 0; }
+[ -s "$PWD/.env" ] && { echo "sees-masked-file"; exit 0; }
 [ -d /var ] && { echo "sees-the-host-root"; exit 0; }
 [ -n "\$(ls -A /run)" ] && { echo "sees-run"; exit 0; }
 touch "\$HOME/.ai-bwrap-probe" 2>/dev/null && { echo "home-writable"; exit 0; }
@@ -95,7 +98,7 @@ echo 2.0.0
 STUB
     chmod +x stubs/opencode
     PATH="$PWD/stubs:$PATH"
-    dry_run opencode2
+    dry_run opencode2 --mask .env
     rm -f "$secret" "$HOME/.ai-bwrap-probe"
     assert_status 0 "$status" "the version check must be confined like the sandbox: $output"
 }

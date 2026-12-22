@@ -69,6 +69,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | `--ro-bind DIR` | Extra read-only bind mount (repeatable). |
 | `--dev-bind PATH` | Extra bind mount that keeps device access, for a device node or directory such as `/dev/dri` (repeatable). A device passed with `--bind` is visible in the sandbox but cannot be opened. |
 | `--env KEY=VALUE` | Extra environment variable (repeatable). |
+| `--mask PATH` | Replace `PATH` with an empty, read-only file or directory, to hide secrets such as `.env` (repeatable). Relative to the working directory; a glob such as `'.env.*'` or `'**/*.pem'` works too. See [Masking secrets](#masking-secrets-in-the-project). |
 | `--net MODE` | Network access: `host` (default, the host's network as is), `internet` (public internet only, local networks and the host blocked, see [Network](#network)), `allowlist` (only the listed destinations, see [Allowlist](#allowlist---net-allowlist)) or `none` (no network at all). |
 | `--net-allow ADDR` | With `--net internet`: let one private destination through anyway; with `--net allowlist`: a destination that is reachable at all (repeatable). `IP[/LEN][:PORT]`, IPv6 with a port as `[IP]:PORT`; `PORT` may be a range, `LOW-HIGH`. |
 | `--net-host-port PORT` | With `--net internet` or `allowlist`: forward `PORT` on the sandbox's localhost to the same port on the host's localhost, TCP and UDP (repeatable; `LOW-HIGH` for a range). For a service listening only on the host's `127.0.0.1`, e.g. a database in a local container. |
@@ -84,6 +85,7 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 | Files outside `$PWD` | Not visible (no bind) |
 | `~/.ssh`, `~/.aws`, secrets, other projects | Not mounted |
 | `$HOME` (other than passed-through dirs) | Empty virtual dir |
+| Secrets inside the project (`.env`, keys) | Readable, unless masked with `--mask` |
 | Physical block devices (`/dev/sda`, …) | Not present |
 | Other host devices (GPUs, USB, …) | Not present, unless passed with `--dev-bind` |
 | DNS / `/etc/resolv.conf` | Readable; where it symlinks into `/run`, that directory is bound read-only when networking is shared |
@@ -95,6 +97,24 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git` (read-only, unless `--git-rw`), `~/.gitconfig`, `~/.config/gh`, `$NVM_DIR`, `~/.pyenv`, `~/.local/bin`, `~/.npm` (rw), `~/.cargo` (rw), `/usr`, `/etc`.
 
 Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`). See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
+
+### Masking secrets in the project
+
+The working directory is readable in full, `.env` files and keys included. `--mask` hides them:
+
+```sh
+ai-bwrap claude --mask .env --mask '.env.*' --mask secrets --mask '**/*.pem'
+# or, for every run, in the config:
+MASK_PATHS+=( .env '.env.*' '**/*.pem' )
+```
+
+A masked file is an empty read-only file in the sandbox, a masked directory an empty read-only directory; the agent sees that they exist, but not what is in them. Paths are relative to the working directory (absolute paths work too) and are bash globs, where `**` spans directories and `*` matches dotfiles. Quote them, so the shell does not expand them first. `**` walks the whole tree, `node_modules` included, which can take a moment. `--dry-run` shows what is masked.
+
+Limits:
+
+- Only what exists when the sandbox starts is masked. A file created later, by you or by the agent, is not. Create the file first (an empty `.env` is enough) if you want it covered.
+- A mask covers the file the path names at start. If a program on the host replaces the file while the agent runs (many editors save by writing a temporary file and renaming it over the old one), the agent sees the new file. Mask the directory instead to cover what changes inside it.
+- A file tracked by git is still readable from the history (`git show HEAD:.env`).
 
 ## OpenCode 2
 
@@ -146,7 +166,7 @@ EXTRA_DEV_BINDS+=( /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm )
 EXTRA_RO_BINDS+=( /sys/module/nvidia /sys/module/nvidia_uvm )
 ```
 
-The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), and `EXTRA_ENV_VARS` (`KEY=VALUE` pairs). `ai-bwrap --list` shows custom agents alongside the built-ins.
+The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), `EXTRA_ENV_VARS` (`KEY=VALUE` pairs) and `MASK_PATHS` (see [Masking secrets](#masking-secrets-in-the-project)). `ai-bwrap --list` shows custom agents alongside the built-ins.
 
 ## Network
 

@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `--mask PATH` / `MASK_PATHS`: replace files or directories in the working
+  directory with empty, read-only stand-ins, to hide secrets such as `.env`.
+  Bash globs (`'.env.*'`, `'**/*.pem'`); only paths that exist at start are
+  masked.
 - `--net internet`: public internet only. The sandbox gets its own network
   namespace behind pasta (package `passt`) with an nftables filter that blocks
   private, link-local, CGNAT, multicast and reserved ranges, every subnet the
