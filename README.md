@@ -207,6 +207,10 @@ There is no DNS in this mode (a resolver would be a way out to anywhere), so all
 
 `--net none` (`--no-net`) always means no network at all, whatever `NET_ALLOW` holds. That cuts the agent off from its model too, a local one on the host's localhost included, so it is mostly useful with the `bash` agent and offline tools; give an agent its model with `--net allowlist` instead.
 
+## Checking what runs sandboxed
+
+To see which AI agents are running and whether each one is sandboxed, run `scripts/check-sandboxed.py` in a normal terminal on the host. It looks for Claude Code, OpenCode, Codex, Gemini, Grok, Aider and other known agents (the `AGENTS` list in the script), lists every match with its network (own or the host's) and the sandbox it belongs to, for OpenCode also its kind (client, private server, shared service), and exits with status 1 if any of them runs outside a sandbox. Pass names to check only those, e.g. `scripts/check-sandboxed.py opencode`. It finds agents by name only, so it can miss one started in an unusual way or installed under another name; `scripts/check-sandboxed.py --help` lists the cases.
+
 ## Security notes
 
 `bwrap` uses Linux namespaces, the host kernel is shared. This is stronger isolation than running an agent directly, and lighter than a VM. For everyday development it's a practical tradeoff, but be aware:

@@ -30,6 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `OPENCODE2_BIN` selects a V2 binary installed next to V1. `opencode` and
   `opencode2` check the binary's major version (in a throwaway sandbox) and
   refuse the wrong one; `opencode` only warns if the binary reports none.
+- `scripts/check-sandboxed.py`: lists running AI agent processes (Claude
+  Code, OpenCode, Codex, Gemini, ...) and whether each one runs in a
+  sandbox; exit status 1 if any does not.
 - Multi-agent sandbox wrapper with built-in agents: `claude`, `opencode`,
   `grok`, and `bash` (aliases `cc`, `oc`).
 - Extensible agent registry — define `agent_<name>` functions in
