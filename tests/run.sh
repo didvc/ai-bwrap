@@ -30,6 +30,12 @@ FAILED_NAMES=()
 export AI_BWRAP_CONFIG=/nonexistent/ai-bwrap-test-config.sh
 export AI_BWRAP_GLOBAL_CONFIG_DIR=/nonexistent/ai-bwrap-test-config.d
 
+# The sandbox's own caches, so the suite neither reads nor fills the ones in
+# the developer's ~/.cache/ai-bwrap.
+AI_BWRAP_CACHE="$(mktemp -d)"
+export AI_BWRAP_CACHE
+trap 'rm -rf -- "$AI_BWRAP_CACHE"' EXIT
+
 # `requires` is called at the top of a test file to state what that file needs.
 # It sets FILE_SKIP_REASON, which the runner checks before running anything in
 # the file.

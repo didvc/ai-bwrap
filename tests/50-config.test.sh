@@ -43,7 +43,7 @@ test_user_config_can_set_a_flag_default() {
     printf 'GIT_RW=true\n' > "$AI_BWRAP_CONFIG"
     make_repo
     dry_run bash
-    assert_not_contains "$output" "--ro-bind $PWD/.git" \
+    assert_not_contains "$output" "--ro-bind $PWD/.git $PWD/.git " \
         "config GIT_RW=true must suppress the read-only git bind"
 }
 

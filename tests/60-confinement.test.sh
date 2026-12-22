@@ -162,6 +162,86 @@ test_default_run_keeps_the_host_interfaces() {
 }
 
 # --------------------------------------------------------------------------- #
+# Environment
+# --------------------------------------------------------------------------- #
+
+test_host_environment_stays_outside_unless_listed() {
+    # Tokens in the user's shell are the point.
+    LAST_CMD='echo "[${AI_BWRAP_TEST_SECRET-unset}]"'
+    AI_BWRAP_TEST_SECRET=s3cret inside
+    assert_contains "$output" "[unset]" "an unlisted variable must not reach the sandbox"
+    AI_BWRAP_TEST_SECRET=s3cret inside --env AI_BWRAP_TEST_SECRET
+    assert_contains "$output" "[s3cret]" "--env NAME must pass the host's value"
+}
+
+test_env_pass_takes_globs_from_the_config() {
+    export AI_BWRAP_CONFIG="$PWD/user.sh"
+    printf "ENV_PASS+=('AI_BWRAP_TEST_*')\n" > "$AI_BWRAP_CONFIG"
+    LAST_CMD='echo "[${AI_BWRAP_TEST_ONE-unset}]"'
+    AI_BWRAP_TEST_ONE=1 inside
+    assert_contains "$output" "[1]" "an ENV_PASS glob must pass matching variables"
+}
+
+test_terminal_and_locale_variables_pass() {
+    LAST_CMD='echo "[$TERM][$TZ]"'
+    TERM=xterm-test TZ=UTC inside
+    assert_contains "$output" "[xterm-test][UTC]" "TERM and TZ are in the default list"
+}
+
+test_agent_adds_its_own_variables() {
+    # The bash agent passes what claude does.
+    LAST_CMD='echo "[${ANTHROPIC_API_KEY-unset}][${OPENAI_API_KEY-unset}]"'
+    ANTHROPIC_API_KEY=a OPENAI_API_KEY=o inside
+    assert_contains "$output" "[a][unset]" "only the agent's own variables may pass"
+}
+
+test_exported_functions_stay_outside() {
+    ai_bwrap_test_fn() { :; }
+    export -f ai_bwrap_test_fn
+    in_sandbox 'declare -F ai_bwrap_test_fn || echo no-function'
+    assert_contains "$output" "no-function" "an exported function must not reach the sandbox"
+}
+
+# --------------------------------------------------------------------------- #
+# Masks
+# --------------------------------------------------------------------------- #
+
+test_masked_file_is_empty_and_read_only_inside() {
+    printf 'SECRET=1\n' > .env
+    LAST_CMD='printf "[%s]" "$(cat .env)"; echo x > .env 2>/dev/null && echo WRITABLE || echo readonly'
+    inside --mask .env
+    assert_contains "$output" "[]" "a masked file must read as empty"
+    assert_contains "$output" "readonly" "a masked file must not be writable"
+    assert_eq "SECRET=1" "$(cat .env)" "the real file must be untouched"
+}
+
+test_masked_directory_is_empty_and_read_only_inside() {
+    mkdir secrets && printf 'k\n' > secrets/key
+    LAST_CMD='ls -A secrets | wc -l; touch secrets/x 2>/dev/null && echo WRITABLE || echo readonly'
+    inside --mask secrets
+    assert_contains "$output" "0" "a masked directory must look empty"
+    assert_contains "$output" "readonly" "a masked directory must not be writable"
+}
+
+# --------------------------------------------------------------------------- #
+# Caches and toolchains
+# --------------------------------------------------------------------------- #
+
+test_caches_land_in_the_sandboxs_own_store() {
+    in_sandbox 'touch "$HOME/.cache/ai-bwrap-probe" "$HOME/.npm/ai-bwrap-probe" && echo written'
+    assert_contains "$output" "written" "the caches must be writable inside"
+    [[ -e "$AI_BWRAP_CACHE/.cache/ai-bwrap-probe" ]] || fail "~/.cache must be the sandbox's store"
+    [[ -e "$AI_BWRAP_CACHE/.npm/ai-bwrap-probe" ]] || fail "~/.npm must be the sandbox's store"
+    [[ ! -e "$HOME/.cache/ai-bwrap-probe" ]] || fail "the host's ~/.cache must be untouched"
+}
+
+test_cargo_bin_is_read_only_inside() {
+    [[ -d "$HOME/.cargo/bin" ]] || skip_test "no ~/.cargo/bin on this machine"
+    in_sandbox 'touch "$HOME/.cargo/bin/ai-bwrap-probe" 2>/dev/null && echo WRITABLE || echo readonly'
+    assert_contains "$output" "readonly" "~/.cargo/bin must not be writable"
+}
+
+# --------------------------------------------------------------------------- #
 # Git
 # --------------------------------------------------------------------------- #
 
@@ -172,4 +252,15 @@ test_read_only_git_holds_through_a_symlinked_working_directory() {
     cd link
     in_sandbox 'touch .git/canary 2>/dev/null && echo WRITABLE || echo readonly'
     assert_contains "$output" "readonly" ".git must be read-only at the path the agent uses"
+}
+
+test_git_rw_can_commit_and_configure_but_not_change_hooks() {
+    make_repo
+    LAST_CMD='git commit -q --allow-empty -m inside && echo committed
+touch .git/hooks/pre-commit 2>/dev/null && echo HOOK-WRITTEN || echo hooks-readonly
+git config ai-bwrap.probe 1 2>/dev/null && echo config-written || echo CONFIG-READONLY'
+    inside --git-rw
+    assert_contains "$output" "committed" "--git-rw must still allow commits"
+    assert_contains "$output" "hooks-readonly" "hooks must stay read-only"
+    assert_contains "$output" "config-written" "git config must work, git remote and push -u need it"
 }

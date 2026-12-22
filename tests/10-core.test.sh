@@ -170,3 +170,36 @@ test_dry_run_does_not_execute_anything() {
     assert_status 0 "$status" "dry-run should exit cleanly"
     [[ ! -e canary ]] || fail "--dry-run must not run the agent"
 }
+
+test_dry_run_names_the_environment_it_passes() {
+    AI_BWRAP_TEST_PASSED=1 dry_run bash --env AI_BWRAP_TEST_PASSED
+    assert_contains "$output" "host environment passed:" "dry run must list the environment"
+    assert_contains "$output" "AI_BWRAP_TEST_PASSED" "a passed name must be listed"
+    assert_not_contains "$output" "--setenv AI_BWRAP_TEST_PASSED" \
+        "a passed value must not go on the command line"
+    AI_BWRAP_TEST_HIDDEN=1 dry_run bash
+    assert_not_contains "$output" "AI_BWRAP_TEST_HIDDEN" "an unlisted name must not be passed"
+}
+
+# --------------------------------------------------------------------------- #
+# Caches and toolchains
+# --------------------------------------------------------------------------- #
+
+test_caches_are_the_sandboxs_own() {
+    # A cache the host builds from must not be writable from the sandbox.
+    dry_run bash
+    for d in .cache .npm .cargo/registry .cargo/git .bun/install/cache; do
+        assert_contains "$output" "--bind $AI_BWRAP_CACHE/$d $HOME/$d" "$d must be the sandbox's own"
+    done
+    assert_not_contains "$output" "--bind-try $HOME/.npm" "the host's ~/.npm must not be writable"
+    assert_not_contains "$output" "--bind-try $HOME/.cargo" "the host's ~/.cargo must not be writable"
+}
+
+test_toolchain_binaries_are_read_only() {
+    # On the host's PATH: written from the sandbox, they would run outside it.
+    dry_run bash
+    for d in .cargo/bin .bun/bin .local/bin .rustup; do
+        assert_contains "$output" "--ro-bind-try $HOME/$d $HOME/$d" "~/$d must be read-only"
+    done
+    assert_not_contains "$output" "credentials" "cargo's credentials must not be passed"
+}
