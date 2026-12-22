@@ -44,7 +44,7 @@ chmod +x ~/.local/bin/ai-bwrap
 ai-bwrap <agent> [options] [-- agent args...]
 ```
 
-Built-in agents: `agy`, `claude`, `opencode`, `grok`, `bash` (aliases: `cc` → claude, `oc` → opencode).
+Built-in agents: `agy`, `claude`, `opencode`, `opencode2` (experimental, see [OpenCode 2](#opencode-2)), `grok`, `bash` (aliases: `cc` → claude, `oc` → opencode, `oc2` → opencode2).
 
 ```sh
 cd /path/to/your/project
@@ -95,6 +95,25 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git` (read-only, unless `--git-rw`), `~/.gitconfig`, `~/.config/gh`, `$NVM_DIR`, `~/.pyenv`, `~/.local/bin`, `~/.npm` (rw), `~/.cargo` (rw), `/usr`, `/etc`.
 
 Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`). See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
+
+## OpenCode 2
+
+OpenCode 2.x works differently from 1.x: tools (shell, file edits) no longer run in the program you start, but in a server process. By default every OpenCode client finds and connects to one shared background service per user (registered in `~/.local/state/opencode/service.json`, listening on `127.0.0.1:49374`). A sandboxed client that reached a service running outside the sandbox would run every tool there, unsandboxed, with no sign of it.
+
+The experimental `opencode2` agent (alias `oc2`) prevents that:
+
+- it starts OpenCode with `--standalone`, so the client runs a private server inside the sandbox, which dies with it;
+- `~/.local/state/opencode` is an empty tmpfs in the sandbox, so it neither finds the host's service nor registers its own private one where host clients or other sandboxes would pick it up. Anything else V2 keeps there is gone after each run too (under `opencode`, V1, the directory is kept);
+- no server password from the host's environment reaches the sandbox; the private server gets a random one from OpenCode itself on every start.
+
+```sh
+ai-bwrap oc2 --net internet           # recommended: also cuts off the host's service port
+OPENCODE2_BIN=~/.opencode2/bin/opencode ai-bwrap oc2   # a V2 binary installed next to V1
+```
+
+The OpenCode installer puts either version into `~/.opencode`, so only one fits there. To keep both, install V2 elsewhere, e.g. in `~/.opencode2`, and point `OPENCODE2_BIN` at its binary. Only that file is bound into the sandbox, so it must be self-contained, as the installer's binary is; for one that needs files next to it, also bind its directory with `--ro-bind`.
+
+Both versions install the command `opencode`, so `opencode` and `opencode2` ask the binary for its version and refuse the wrong one: running V2 the V1 way would be exactly the escape described above. The version is checked inside a throwaway sandbox that sees what the agent's sandbox will see, read-only and without network, so the binary never runs with more access than in the sandbox; one installed where the sandbox cannot see it is reported right away (bind its directory with `--ro-bind`). If the binary reports no version, as a development build may, `opencode` warns and takes it for 1.x, while `opencode2` refuses it. Config, sessions and cache (`~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode`) are shared between the two agents.
 
 ## Custom agents
 

@@ -41,7 +41,8 @@ require_cmd() {
 #
 # An agent is just a shell function named `agent_<name>`. When selected it is
 # called with no arguments and must:
-#   * append any extra bind mounts it needs to the AGENT_BINDS array, and
+#   * append any extra bind mounts (or other bwrap options, such as --setenv)
+#     it needs to the AGENT_BINDS array, and
 #   * set EXEC_CMD to the command (and fixed flags) to run inside the sandbox.
 #
 # The common bind mounts (CWD, toolchains, git/gh auth, ...) are always applied,
@@ -69,6 +70,56 @@ agent_claude() {
     EXEC_CMD=("$(require_cmd claude)")
 }
 
+# V1 and V2 of OpenCode install the same command, `opencode`, but must be run
+# differently: V2 sends tool execution to a background server (see
+# agent_opencode2), and run the V1 way it would find and use an unsandboxed
+# shared service on the host. So each agent asks the binary for its version
+# and refuses the wrong major. The question is asked inside a throwaway
+# sandbox that sees what the agent's sandbox will see, read-only: the common
+# mounts (SANDBOX_BASE), the working directory, the user's extra binds
+# (SANDBOX_EXTRA) and the agent's own (AGENT_BINDS so far), with every
+# writable bind made read-only and the root remounted read-only at the end.
+# Like the sandbox proper it hides the rest of $HOME, and /run with the
+# session bus and other service sockets in it; on top of that it has no
+# network and no terminal, and the XDG directories point into its private
+# /tmp, so whatever the binary writes on startup lands there and is gone
+# afterwards. So the binary never runs with more access than in the sandbox,
+# not even for --version, and one installed where the sandbox cannot see it
+# is reported here rather than failing to start later.
+# Prints the major version of the opencode binary $1, or nothing (and says so
+# on stderr) if the binary reports none, as a development build may.
+# shellcheck disable=SC2329,SC2317  # only called from the agent functions
+opencode_major() {
+    local bin="$1" out arg probe=(--unshare-all --die-with-parent --new-session)
+    for arg in "${SANDBOX_BASE[@]}" --ro-bind "$WORK_DIR" "$WORK_DIR" \
+        ${SANDBOX_EXTRA[@]+"${SANDBOX_EXTRA[@]}"} \
+        ${AGENT_BINDS[@]+"${AGENT_BINDS[@]}"}; do
+        case "$arg" in
+            --bind | --dev-bind) arg=--ro-bind ;;
+            --bind-try | --dev-bind-try) arg=--ro-bind-try ;;
+        esac
+        probe+=("$arg")
+    done
+    probe+=(
+        --setenv XDG_CONFIG_HOME /tmp/config --setenv XDG_DATA_HOME /tmp/data
+        --setenv XDG_STATE_HOME /tmp/state --setenv XDG_CACHE_HOME /tmp/cache
+        --unsetenv XDG_RUNTIME_DIR
+        --remount-ro /
+    )
+    # A trivial command first: if the sandbox itself cannot start (no user
+    # namespaces, say), report that rather than blame the binary below.
+    out="$(bwrap "${probe[@]}" -- true 2>&1 </dev/null)" ||
+        die "cannot start a sandbox to check the OpenCode version: ${out:-bwrap failed}"
+    bwrap "${probe[@]}" -- test -x "$bin" </dev/null 2>/dev/null ||
+        die "'$bin' is not visible inside the sandbox, so OpenCode could not run there; bind its directory with --ro-bind DIR (or EXTRA_RO_BINDS in the config)"
+    out="$(bwrap "${probe[@]}" -- "$bin" --version 2>/dev/null </dev/null)" || true
+    [[ "$out" =~ (^|[^0-9.])v?([0-9]+)\.[0-9]+ ]] || {
+        err "cannot tell which OpenCode version '$bin' is ('$bin --version' printed: '${out:0:80}')"
+        return 0
+    }
+    printf '%s\n' "$((10#${BASH_REMATCH[2]}))"
+}
+
 # opencode — the opencode AI coding agent.
 # shellcheck disable=SC2329,SC2317
 agent_opencode() {
@@ -84,7 +135,66 @@ agent_opencode() {
         --bind "$state"  "$state"
         --ro-bind-try "$HOME/.opencode" "$HOME/.opencode"
     )
-    EXEC_CMD=("$(require_cmd opencode)")
+    local bin major
+    bin="$(require_cmd opencode)"
+    major="$(opencode_major "$bin")" || exit 1  # no errexit in $( )
+    if [[ -z "$major" ]]; then
+        err "taking it for 1.x. If it is 2.x, stop and use the opencode2 agent (oc2): run this way, 2.x may run its tools outside the sandbox"
+    elif ((major >= 2)); then
+        die "'$bin' is OpenCode $major.x; use the opencode2 agent (oc2) for it"
+    fi
+    EXEC_CMD=("$bin")
+}
+
+# opencode2 — OpenCode 2.x, experimental. V2 moved tool execution out of the
+# client: tools run in a server process, and by default every client finds
+# and connects to one shared background service per user (registered in
+# ~/.local/state/opencode/service.json, listening on 127.0.0.1:49374). A
+# sandboxed client that reached a service outside the sandbox would run every
+# tool there, unsandboxed, without any sign of it. So:
+#   * --standalone: the client runs a private server of its own, inside the
+#     sandbox, which dies with it (PID namespace);
+#   * the state dir, where the service registers, is a fresh tmpfs: the
+#     sandbox neither finds the host's service nor registers its own private
+#     one where host clients or other sandboxes would pick it up;
+#   * no server password from the host's environment reaches the sandbox.
+#     The private server needs none from us: OpenCode generates a random one
+#     for it on every start and hands it to the server directly, which also
+#     guards its port on the host's localhost under --net host.
+# --net internet (or none) also keeps the host's port 49374 out of reach.
+# V1 and V2 install the same binary name; OPENCODE2_BIN can point at a V2
+# binary installed elsewhere, which is then bound read-only into the sandbox.
+# shellcheck disable=SC2329,SC2317
+agent_opencode2() {
+    local data="$HOME/.local/share/opencode"
+    local config="$HOME/.config/opencode"
+    local cache="$HOME/.cache/opencode"
+    local state="$HOME/.local/state/opencode"
+    local bin major
+    mkdir -p "$data" "$config" "$cache"
+    if [[ -n "${OPENCODE2_BIN:-}" ]]; then
+        [[ -f "$OPENCODE2_BIN" && -x "$OPENCODE2_BIN" ]] ||
+            die "OPENCODE2_BIN is not an executable file: '$OPENCODE2_BIN'"
+        bin="$(realpath -- "$OPENCODE2_BIN")"
+        AGENT_BINDS+=(--ro-bind "$bin" "$bin")
+    else
+        bin="$(require_cmd opencode)"
+    fi
+    AGENT_BINDS+=(
+        --bind  "$config" "$config"
+        --bind  "$data"   "$data"
+        --bind  "$cache"  "$cache"
+        --tmpfs "$state"
+        --ro-bind-try "$HOME/.opencode" "$HOME/.opencode"
+        --unsetenv OPENCODE_SERVER_PASSWORD
+        --unsetenv OPENCODE_PASSWORD
+    )
+    # After the binds: the version check runs with them.
+    major="$(opencode_major "$bin")" || exit 1  # no errexit in $( )
+    [[ -n "$major" ]] || die "opencode2 only runs a binary that reports version 2.x"
+    ((major == 2)) ||
+        die "'$bin' is OpenCode $major.x, not 2.x; point OPENCODE2_BIN at a V2 binary, or use the opencode agent (oc) for V1"
+    EXEC_CMD=("$bin" --standalone)
 }
 
 # grok — the Grok CLI. Shares all of ~/.grok (sessions, auth, config, skills).
@@ -136,6 +246,7 @@ resolve_agent_alias() {
     case "$1" in
         cc) printf 'claude' ;;
         oc) printf 'opencode' ;;
+        oc2) printf 'opencode2' ;;
         *)  printf '%s' "$1" ;;
     esac
 }
@@ -158,7 +269,13 @@ Usage:
 
 Agents:
 $(list_agents | sed 's/^/  /')
-  (aliases: cc -> claude, oc -> opencode)
+  (aliases: cc -> claude, oc -> opencode, oc2 -> opencode2)
+
+  opencode2 is OpenCode 2.x (experimental): it runs with --standalone, a
+  private server inside the sandbox, and never sees or registers in the
+  host's shared OpenCode service. Prefer --net internet with it, which also
+  keeps the host's service port out of reach. OPENCODE2_BIN=/path/to/opencode
+  selects a V2 binary installed next to V1.
 
 Options:
   --branch [dir]   Copy the current directory to a throwaway branch and run
@@ -633,9 +750,9 @@ fi
 
 NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 
-BWRAP_ARGS=(
-    --unshare-all
-    --die-with-parent
+# The filesystem every sandbox starts from. Kept apart from BWRAP_ARGS so the
+# OpenCode version check (opencode_major) can build the same view, read-only.
+SANDBOX_BASE=(
     --proc /proc
     --dev /dev
     --tmpfs /tmp
@@ -647,10 +764,6 @@ BWRAP_ARGS=(
     --symlink usr/sbin  /sbin
     --ro-bind /etc /etc
     --dir "$HOME"
-    --setenv HOME "$HOME"
-    --setenv PATH "$PATH"
-    --setenv TMPDIR /tmp
-    --chdir "$WORK_DIR"
 
     # Common toolchains and credentials shared by all agents.
     --ro-bind-try "$NVM_DIR"             "$NVM_DIR"
@@ -661,6 +774,16 @@ BWRAP_ARGS=(
     --bind-try    "$HOME/.npm"           "$HOME/.npm"
     --ro-bind-try "$HOME/.npmrc"         "$HOME/.npmrc"
     --bind-try    "$HOME/.cargo"         "$HOME/.cargo"
+)
+
+BWRAP_ARGS=(
+    --unshare-all
+    --die-with-parent
+    "${SANDBOX_BASE[@]}"
+    --setenv HOME "$HOME"
+    --setenv PATH "$PATH"
+    --setenv TMPDIR /tmp
+    --chdir "$WORK_DIR"
 )
 
 # In --overlay mode the working directory is a bwrap-native overlayfs union on
@@ -968,25 +1091,28 @@ if [[ "$NET_MODE" == host && -L /etc/resolv.conf ]]; then
     fi
 fi
 
-# Extra args from config and/or the command line.
+# Extra args from config and/or the command line. Collected in SANDBOX_EXTRA
+# first, which the OpenCode version check (opencode_major) reuses.
+SANDBOX_EXTRA=()
 for d in ${EXTRA_BINDS[@]+"${EXTRA_BINDS[@]}"}; do
-    BWRAP_ARGS+=(--bind-try "$d" "$d")
+    SANDBOX_EXTRA+=(--bind-try "$d" "$d")
 done
 for d in ${EXTRA_RO_BINDS[@]+"${EXTRA_RO_BINDS[@]}"}; do
-    BWRAP_ARGS+=(--ro-bind-try "$d" "$d")
+    SANDBOX_EXTRA+=(--ro-bind-try "$d" "$d")
 done
 # A plain bind is mounted nodev, so a device node bound that way is visible but
 # cannot be opened. These land on top of the `--dev /dev` above, which is what
 # puts a host device back into the sandbox's otherwise minimal /dev.
 for d in ${EXTRA_DEV_BINDS[@]+"${EXTRA_DEV_BINDS[@]}"}; do
-    BWRAP_ARGS+=(--dev-bind-try "$d" "$d")
+    SANDBOX_EXTRA+=(--dev-bind-try "$d" "$d")
 done
 for kv in ${EXTRA_ENV_VARS[@]+"${EXTRA_ENV_VARS[@]}"}; do
     key="${kv%%=*}"
     value="${kv#*=}"
     [[ -n "$key" ]] || die "invalid env var: '$kv' (expected KEY=VALUE)"
-    BWRAP_ARGS+=(--setenv "$key" "$value")
+    SANDBOX_EXTRA+=(--setenv "$key" "$value")
 done
+BWRAP_ARGS+=(${SANDBOX_EXTRA[@]+"${SANDBOX_EXTRA[@]}"})
 
 # overlayfs leaves its own bookkeeping dir ($workdir/work) behind with mode
 # 000, which even its owner cannot descend into, so make the scratch tree

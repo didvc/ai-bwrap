@@ -23,6 +23,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `--net allowlist`: only the `NET_ALLOW` / `NET_HOST_PORTS` destinations are
   reachable, no DNS (needs pasta and nft). `--net none` stays no network at
   all.
+- `opencode2` agent (alias `oc2`, experimental) for OpenCode 2.x: runs with
+  `--standalone` (a private server inside the sandbox) and a private state
+  dir, so it neither uses nor registers in the host's shared OpenCode
+  service; server passwords from the host's environment are dropped.
+  `OPENCODE2_BIN` selects a V2 binary installed next to V1. `opencode` and
+  `opencode2` check the binary's major version (in a throwaway sandbox) and
+  refuse the wrong one; `opencode` only warns if the binary reports none.
 - Multi-agent sandbox wrapper with built-in agents: `claude`, `opencode`,
   `grok`, and `bash` (aliases `cc`, `oc`).
 - Extensible agent registry — define `agent_<name>` functions in
