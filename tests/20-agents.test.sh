@@ -3,6 +3,37 @@
 
 requires none
 
+# Fake binaries for the agents, first on PATH, so the checks below run on any
+# machine, whatever is installed. The fake opencode reports the major version
+# its agent expects: 1.x, or 2.x with STUB_OPENCODE_VERSION (dry_run_agent).
+stub_agents() {
+    mkdir -p stubs
+    printf '#!/bin/sh\nexit 0\n' > stubs/claude
+    cp stubs/claude stubs/grok
+    cp stubs/claude stubs/agy
+    # shellcheck disable=SC2016  # expanded by the stub, not here
+    printf '#!/bin/sh\necho "${STUB_OPENCODE_VERSION:-1.0.0}"\n' > stubs/opencode
+    chmod +x stubs/claude stubs/grok stubs/agy stubs/opencode
+    PATH="$PWD/stubs:$PATH"
+}
+
+# The agents to check against their fakes. The opencode agents ask their
+# binary for its version inside a sandbox, so without a working bwrap they
+# refuse to start, and there is no sandbox to inspect.
+stubbed_agents() {
+    printf '%s\n' agy bash claude grok
+    bwrap_works && printf '%s\n' opencode opencode2
+}
+
+# dry_run, with the fake opencode reporting 2.x for opencode2.
+dry_run_agent() {
+    if [[ "$1" == opencode2 ]]; then
+        STUB_OPENCODE_VERSION=2.0.0 dry_run "$@"
+    else
+        dry_run "$@"
+    fi
+}
+
 # --------------------------------------------------------------------------- #
 # Resolution
 # --------------------------------------------------------------------------- #
@@ -10,7 +41,7 @@ requires none
 test_list_reports_the_builtin_agents() {
     run_ai --list
     assert_status 0 "$status" "--list should succeed"
-    for agent in agy bash claude grok opencode; do
+    for agent in agy bash claude grok opencode opencode2; do
         assert_contains "$output" "$agent" "--list must report $agent"
     done
 }
@@ -32,9 +63,11 @@ test_cc_is_an_alias_for_claude() {
 }
 
 test_oc_is_an_alias_for_opencode() {
-    needs_agent opencode
+    bwrap_works || skip_test "the opencode agents need a working bwrap"
+    stub_agents
     dry_run oc; local via_alias="$output"
     dry_run opencode; local direct="$output"
+    assert_status 0 "$status" "$output"
     assert_eq "$direct" "$via_alias" "oc must be identical to opencode"
 }
 
@@ -73,8 +106,10 @@ test_claude_gets_local_read_only() {
 }
 
 test_opencode_passes_through_its_four_state_dirs() {
-    needs_agent opencode
+    bwrap_works || skip_test "the opencode agents need a working bwrap"
+    stub_agents
     dry_run opencode
+    assert_status 0 "$status" "$output"
     for d in ".config/opencode" ".local/share/opencode" ".cache/opencode" ".local/state/opencode"; do
         assert_contains "$output" "--bind $HOME/$d $HOME/$d" "opencode needs $d"
     done
@@ -100,9 +135,10 @@ test_agy_passes_through_its_state() {
 
 test_agents_do_not_bind_the_whole_home() {
     # The most consequential mistake an agent function can make.
-    for agent in agy bash claude grok opencode; do
-        command -v "$agent" >/dev/null 2>&1 || continue
-        dry_run "$agent"
+    stub_agents
+    for agent in $(stubbed_agents); do
+        dry_run_agent "$agent"
+        assert_status 0 "$status" "$agent: $output"
         assert_not_contains "$output" "--bind $HOME $HOME" \
             "$agent must not bind all of HOME"
         assert_not_contains "$output" "--bind-try $HOME $HOME" \
@@ -113,9 +149,10 @@ test_agents_do_not_bind_the_whole_home() {
 test_agents_do_not_bind_ssh_or_gnupg() {
     # Nothing in the registry has any reason to reach these, and an agent that
     # did would hand over the user's keys.
-    for agent in agy bash claude grok opencode; do
-        command -v "$agent" >/dev/null 2>&1 || continue
-        dry_run "$agent"
+    stub_agents
+    for agent in $(stubbed_agents); do
+        dry_run_agent "$agent"
+        assert_status 0 "$status" "$agent: $output"
         assert_not_contains "$output" "$HOME/.ssh" "$agent must not see ~/.ssh"
         assert_not_contains "$output" "$HOME/.gnupg" "$agent must not see ~/.gnupg"
     done
@@ -124,16 +161,11 @@ test_agents_do_not_bind_ssh_or_gnupg() {
 test_every_agent_sets_a_command_to_run() {
     # An agent function that forgets EXEC_CMD would produce a sandbox with
     # nothing in it; the wrapper is supposed to catch that.
-    for agent in agy bash claude grok opencode; do
-        dry_run "$agent"
-        if [[ "$status" -eq 0 ]]; then
-            assert_contains "$output" " -- " "$agent must produce a command"
-        else
-            # Agent binary not installed here; that is a different failure and
-            # is allowed, but it must not be the "did not set a command" one.
-            assert_not_contains "$output" "did not set a command" \
-                "$agent must always set EXEC_CMD"
-        fi
+    stub_agents
+    for agent in $(stubbed_agents); do
+        dry_run_agent "$agent"
+        assert_status 0 "$status" "$agent: $output"
+        assert_contains "$output" " -- " "$agent must produce a command"
     done
 }
 

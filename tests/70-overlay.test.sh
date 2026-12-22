@@ -24,6 +24,7 @@ fi
 setup_overlay_scratch() {
     local default="$HOME/.local/share/ai-bwrap"
     if mkdir -p "$default" 2>/dev/null &&
+        [[ -w "$default" ]] &&
         [[ "$(stat -f -c %T "$default")" != tmpfs && "$(stat -f -c %T "$default")" != ramfs ]]; then
         return 0 # the default is usable; leave the wrapper to it
     fi
