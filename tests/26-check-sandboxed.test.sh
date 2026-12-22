@@ -17,7 +17,7 @@ check() {
 
 make_stub() {
     command -v python3 >/dev/null 2>&1 || skip_test "python3 is not installed"
-    printf '#!/bin/sh\nsleep 30\n' > "$1"
+    printf '#!/bin/sh\nsleep 30 >/dev/null 2>&1\n' > "$1"
     chmod +x "$1"
 }
 
