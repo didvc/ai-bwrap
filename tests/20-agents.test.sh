@@ -106,14 +106,28 @@ test_claude_gets_local_read_only() {
         "~/.local must be read-only"
 }
 
-test_opencode_passes_through_its_four_state_dirs() {
+test_claude_gets_no_host_cache_or_bun() {
+    # ~/.cache is the sandbox's own now, and ~/.bun/bin is on the host's
+    # PATH: neither may be the host's, writable.
+    stub_agents
+    for agent in claude bash; do
+        dry_run "$agent"
+        assert_not_contains "$output" "--bind-try $HOME/.cache " "$agent: host ~/.cache"
+        assert_not_contains "$output" "--bind-try $HOME/.bun " "$agent: host ~/.bun"
+    done
+}
+
+test_opencode_passes_through_its_three_state_dirs() {
     bwrap_works || skip_test "the opencode agents need a working bwrap"
     stub_agents
     dry_run opencode
     assert_status 0 "$status" "$output"
-    for d in ".config/opencode" ".local/share/opencode" ".cache/opencode" ".local/state/opencode"; do
+    for d in ".config/opencode" ".local/share/opencode" ".local/state/opencode"; do
         assert_contains "$output" "--bind $HOME/$d $HOME/$d" "opencode needs $d"
     done
+    # Its cache holds packages it runs; the sandbox's own ~/.cache has it.
+    assert_not_contains "$output" "--bind $HOME/.cache/opencode" \
+        "~/.cache/opencode must not be the host's"
 }
 
 test_grok_passes_through_its_state() {
@@ -125,13 +139,24 @@ test_grok_passes_through_its_state() {
 test_agy_passes_through_its_state() {
     needs_agent agy
     dry_run agy
-    for d in ".gemini/antigravity-cli" ".gemini/config" ".cache/antigravity"; do
+    for d in ".gemini/antigravity-cli" ".gemini/config"; do
         assert_contains "$output" "--bind $HOME/$d $HOME/$d" "agy needs $d"
     done
     assert_contains "$output" "--setenv AGY_CLI_FORCE_FILE_TOKEN_STORAGE 1" \
         "agy must force file-based token storage inside the sandbox"
     assert_not_contains "$output" "--bind $HOME/.gemini $HOME/.gemini" \
         "agy must not bind all of ~/.gemini"
+}
+
+test_no_agent_writes_to_the_host_local_dir() {
+    # ~/.local/bin is on the host's PATH.
+    stub_agents
+    for agent in $(stubbed_agents); do
+        dry_run_agent "$agent"
+        assert_status 0 "$status" "$agent: $output"
+        assert_not_contains "$output" "--bind-try $HOME/.local " "$agent: rw ~/.local"
+        assert_not_contains "$output" "--bind $HOME/.local " "$agent: rw ~/.local"
+    done
 }
 
 test_agents_do_not_bind_the_whole_home() {

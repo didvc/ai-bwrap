@@ -146,9 +146,10 @@ test_opencode2_hides_the_service_registration() {
     dry_run opencode2
     assert_contains "$output" "--tmpfs $HOME/.local/state/opencode"
     assert_not_contains "$output" "--bind $HOME/.local/state/opencode"
-    for d in ".config/opencode" ".local/share/opencode" ".cache/opencode"; do
+    for d in ".config/opencode" ".local/share/opencode"; do
         assert_contains "$output" "--bind $HOME/$d $HOME/$d" "opencode2 needs $d"
     done
+    assert_not_contains "$output" "--bind $HOME/.cache/opencode"
 }
 
 test_opencode2_drops_host_server_passwords() {

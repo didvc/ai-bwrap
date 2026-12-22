@@ -89,16 +89,16 @@ filter_env() {
 # versions: 0.10+ reports SC2329 ("never invoked"), older ones SC2317
 # ("appears to be unreachable"), and CI may run either.
 
-# claude — Anthropic's Claude Code CLI. ANTHROPIC_* and CLAUDE_* carry its
-# API key, OAuth token and settings; anything else goes into the "env" block
-# of ~/.claude/settings.json, or into ENV_PASS.
+# claude — Anthropic's Claude Code CLI. ~/.cache is the sandbox's own (see
+# JAIL_CACHE_DIRS); ~/.local is read-only, for the native install in
+# ~/.local/share/claude. ANTHROPIC_* and CLAUDE_* carry its API key, OAuth
+# token and settings; anything else goes into the "env" block of
+# ~/.claude/settings.json, or into ENV_PASS.
 # shellcheck disable=SC2329,SC2317
 agent_claude() {
     AGENT_BINDS+=(
         --bind-try    "$HOME/.claude"      "$HOME/.claude"
         --bind-try    "$HOME/.claude.json" "$HOME/.claude.json"
-        --bind-try    "$HOME/.cache"       "$HOME/.cache"
-        --bind-try    "$HOME/.bun"         "$HOME/.bun"
         --ro-bind-try "$HOME/.local"       "$HOME/.local"
     )
     ENV_PASS+=('ANTHROPIC_*' 'CLAUDE_*')
@@ -159,18 +159,19 @@ opencode_major() {
     printf '%s\n' "$((10#${BASH_REMATCH[2]}))"
 }
 
-# opencode — the opencode AI coding agent.
+# opencode — the opencode AI coding agent. Its cache, ~/.cache/opencode, is
+# the sandbox's own (JAIL_CACHE_DIRS), shared with opencode2 but not with the
+# host: OpenCode installs provider packages and plugins there and runs them,
+# so a host OpenCode would run whatever the sandbox put there.
 # shellcheck disable=SC2329,SC2317
 agent_opencode() {
     local data="$HOME/.local/share/opencode"
     local config="$HOME/.config/opencode"
-    local cache="$HOME/.cache/opencode"
     local state="$HOME/.local/state/opencode"
-    mkdir -p "$data" "$config" "$cache" "$state"
+    mkdir -p "$data" "$config" "$state"
     AGENT_BINDS+=(
         --bind "$config" "$config"
         --bind "$data"   "$data"
-        --bind "$cache"  "$cache"
         --bind "$state"  "$state"
         --ro-bind-try "$HOME/.opencode" "$HOME/.opencode"
     )
@@ -209,10 +210,9 @@ agent_opencode() {
 agent_opencode2() {
     local data="$HOME/.local/share/opencode"
     local config="$HOME/.config/opencode"
-    local cache="$HOME/.cache/opencode"
     local state="$HOME/.local/state/opencode"
     local bin major
-    mkdir -p "$data" "$config" "$cache"
+    mkdir -p "$data" "$config"
     if [[ -n "${OPENCODE2_BIN:-}" ]]; then
         [[ -f "$OPENCODE2_BIN" && -x "$OPENCODE2_BIN" ]] ||
             die "OPENCODE2_BIN is not an executable file: '$OPENCODE2_BIN'"
@@ -224,7 +224,6 @@ agent_opencode2() {
     AGENT_BINDS+=(
         --bind  "$config" "$config"
         --bind  "$data"   "$data"
-        --bind  "$cache"  "$cache"
         --tmpfs "$state"
         --ro-bind-try "$HOME/.opencode" "$HOME/.opencode"
         --unsetenv OPENCODE_SERVER_PASSWORD
@@ -240,29 +239,28 @@ agent_opencode2() {
 }
 
 # grok — the Grok CLI. Shares all of ~/.grok (sessions, auth, config, skills).
+# ~/.local is read-only: ~/.local/bin is on the host's PATH.
 # shellcheck disable=SC2329,SC2317
 agent_grok() {
     mkdir -p "$HOME/.grok"
     AGENT_BINDS+=(
-        --bind     "$HOME/.grok"  "$HOME/.grok"
-        --bind-try "$HOME/.cache" "$HOME/.cache"
-        --bind-try "$HOME/.local" "$HOME/.local"
+        --bind        "$HOME/.grok"  "$HOME/.grok"
+        --ro-bind-try "$HOME/.local" "$HOME/.local"
     )
     ENV_PASS+=('GROK_*' 'XAI_*')
     EXEC_CMD=("$(require_cmd grok)")
 }
 
-# agy — Google Antigravity CLI.
+# agy — Google Antigravity CLI. Its cache, ~/.cache/antigravity, is the
+# sandbox's own (JAIL_CACHE_DIRS).
 # shellcheck disable=SC2329,SC2317
 agent_agy() {
     local data="$HOME/.gemini/antigravity-cli"
     local config="$HOME/.gemini/config"
-    local cache="$HOME/.cache/antigravity"
-    mkdir -p "$data" "$config" "$cache"
+    mkdir -p "$data" "$config"
     AGENT_BINDS+=(
         --bind "$data"   "$data"
         --bind "$config" "$config"
-        --bind "$cache"  "$cache"
         # The sandbox isolates /run so D-Bus/Secret Service is unreachable.
         # Force file-based OAuth storage inside ~/.gemini/antigravity-cli/
         # instead of exposing the host keyring.
@@ -279,8 +277,6 @@ agent_bash() {
     AGENT_BINDS+=(
         --bind-try    "$HOME/.claude"      "$HOME/.claude"
         --bind-try    "$HOME/.claude.json" "$HOME/.claude.json"
-        --bind-try    "$HOME/.cache"       "$HOME/.cache"
-        --bind-try    "$HOME/.bun"         "$HOME/.bun"
         --ro-bind-try "$HOME/.local"       "$HOME/.local"
     )
     ENV_PASS+=('ANTHROPIC_*' 'CLAUDE_*')
@@ -399,8 +395,8 @@ Config:
        (default /etc/ai-bwrap), in sorted order.
     2. Per-user: \$AI_BWRAP_CONFIG (default ~/.config/ai-bwrap/config.sh).
   Use either to register custom \`agent_<name>\` functions or to extend
-  EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS,
-  ENV_PASS and MASK_PATHS, or to set NET_MODE / NET_ALLOW / NET_BLOCK /
+  EXTRA_BINDS / EXTRA_RO_BINDS / EXTRA_DEV_BINDS / EXTRA_ENV_VARS, ENV_PASS,
+  MASK_PATHS and JAIL_CACHE_DIRS, or to set NET_MODE / NET_ALLOW / NET_BLOCK /
   NET_HOST_PORTS (see Network).
 
 Environment:
@@ -430,6 +426,14 @@ Git:
   hooks directory. In any mode an agent can create a .git of its own in a
   subdirectory, which git uses when you run it there, and hooks that call
   project scripts (npm test, make) run whatever the agent wrote into those.
+
+Caches:
+  ~/.cache, ~/.npm, ~/.cargo/registry, ~/.cargo/git and ~/.bun/install/cache
+  are the sandbox's own, kept under \$AI_BWRAP_CACHE (default
+  ~/.cache/ai-bwrap) and shared by all sandboxes, not the host's: a build in
+  the sandbox cannot plant code in caches the host builds from. ~/.cargo/bin,
+  ~/.rustup and ~/.bun/bin are read-only. JAIL_CACHE_DIRS+=(go/pkg/mod) in
+  the config adds a cache (relative to \$HOME).
 
 Network:
   --net internet gives the sandbox its own network namespace, connected to the
@@ -466,6 +470,13 @@ EXTRA_RO_BINDS=()   # extra read-only binds  (from config and/or --ro-bind)
 EXTRA_DEV_BINDS=()  # extra device binds     (from config and/or --dev-bind)
 EXTRA_ENV_VARS=()   # extra KEY=VALUE env vars (from config and/or --env)
 MASK_PATHS=()       # paths/globs in the working dir to mask (config and/or --mask)
+
+# Caches the sandbox gets a copy of its own for, under $AI_BWRAP_CACHE, shared
+# by all sandboxes but never the host's (paths relative to $HOME). A cache the
+# host builds from must not be writable from the sandbox: cargo trusts the
+# sources it once unpacked into ~/.cargo/registry/src, npx runs what it finds
+# in ~/.npm/_npx, so writing there is a way to run code outside later on.
+JAIL_CACHE_DIRS=(.cache .npm .cargo/registry .cargo/git .bun/install/cache)
 
 # The host environment variables that reach the sandbox: names or bash glob
 # patterns. Everything else is removed, tokens and keys in the user's shell
@@ -691,10 +702,15 @@ OVERLAY_MASK_DIRS=(
     "$HOME/.local/bin"
     "$HOME/.config/gh"
     "$HOME/.gitconfig"
-    "$HOME/.npm"
     "$HOME/.npmrc"
-    "$HOME/.cargo"
+    "$HOME/.cargo/bin"
+    "$HOME/.cargo/config.toml"
+    "$HOME/.cargo/config"
+    "$HOME/.rustup"
+    "$HOME/.bun/bin"
+    "$HOME/.bun/install/global"
 )
+for d in ${JAIL_CACHE_DIRS[@]+"${JAIL_CACHE_DIRS[@]}"}; do OVERLAY_MASK_DIRS+=("$HOME/$d"); done
 for d in ${EXTRA_BINDS[@]+"${EXTRA_BINDS[@]}"}; do OVERLAY_MASK_DIRS+=("$d"); done
 for d in ${EXTRA_RO_BINDS[@]+"${EXTRA_RO_BINDS[@]}"}; do OVERLAY_MASK_DIRS+=("$d"); done
 for d in ${EXTRA_DEV_BINDS[@]+"${EXTRA_DEV_BINDS[@]}"}; do OVERLAY_MASK_DIRS+=("$d"); done
@@ -863,6 +879,16 @@ fi
 
 NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 
+# The sandbox's own caches (JAIL_CACHE_DIRS), created on first use. The
+# sandbox only sees the directories inside, never this one itself.
+JAIL_CACHE="${AI_BWRAP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ai-bwrap}"
+JAIL_CACHE_BINDS=()
+for d in ${JAIL_CACHE_DIRS[@]+"${JAIL_CACHE_DIRS[@]}"}; do
+    (umask 077 && mkdir -p -- "$JAIL_CACHE/$d") ||
+        die "cannot create the sandbox's cache directory $JAIL_CACHE/$d (AI_BWRAP_CACHE)"
+    JAIL_CACHE_BINDS+=(--bind "$JAIL_CACHE/$d" "$HOME/$d")
+done
+
 # The filesystem every sandbox starts from. Kept apart from BWRAP_ARGS so the
 # OpenCode version check (opencode_major) can build the same view, read-only.
 SANDBOX_BASE=(
@@ -878,15 +904,23 @@ SANDBOX_BASE=(
     --ro-bind /etc /etc
     --dir "$HOME"
 
-    # Common toolchains and credentials shared by all agents.
-    --ro-bind-try "$NVM_DIR"             "$NVM_DIR"
-    --ro-bind-try "$HOME/.pyenv"         "$HOME/.pyenv"
-    --ro-bind-try "$HOME/.local/bin"     "$HOME/.local/bin"
-    --ro-bind-try "$HOME/.config/gh"     "$HOME/.config/gh"
-    --ro-bind-try "$HOME/.gitconfig"     "$HOME/.gitconfig"
-    --bind-try    "$HOME/.npm"           "$HOME/.npm"
-    --ro-bind-try "$HOME/.npmrc"         "$HOME/.npmrc"
-    --bind-try    "$HOME/.cargo"         "$HOME/.cargo"
+    # Common toolchains and credentials shared by all agents. Read-only:
+    # ~/.cargo/bin, ~/.bun/bin and ~/.local/bin are on the host's PATH, so
+    # whatever the sandbox put there would run outside it. Of ~/.cargo only
+    # the binaries and the config come through, not credentials.toml.
+    --ro-bind-try "$NVM_DIR"                   "$NVM_DIR"
+    --ro-bind-try "$HOME/.pyenv"               "$HOME/.pyenv"
+    --ro-bind-try "$HOME/.local/bin"           "$HOME/.local/bin"
+    --ro-bind-try "$HOME/.config/gh"           "$HOME/.config/gh"
+    --ro-bind-try "$HOME/.gitconfig"           "$HOME/.gitconfig"
+    --ro-bind-try "$HOME/.npmrc"               "$HOME/.npmrc"
+    --ro-bind-try "$HOME/.cargo/bin"           "$HOME/.cargo/bin"
+    --ro-bind-try "$HOME/.cargo/config.toml"   "$HOME/.cargo/config.toml"
+    --ro-bind-try "$HOME/.cargo/config"        "$HOME/.cargo/config"
+    --ro-bind-try "$HOME/.rustup"              "$HOME/.rustup"
+    --ro-bind-try "$HOME/.bun/bin"             "$HOME/.bun/bin"
+    --ro-bind-try "$HOME/.bun/install/global"  "$HOME/.bun/install/global"
+    ${JAIL_CACHE_BINDS[@]+"${JAIL_CACHE_BINDS[@]}"}
 )
 
 BWRAP_ARGS=(
@@ -1043,9 +1077,8 @@ mask_matches() {
 MASK_ARGS=()
 if ((${#MASK_PATHS[@]})); then
     # The empty file every masked file is covered with. Put in place with a
-    # rename, so that nothing planted at its name (a symlink, say, by an agent
-    # that can write to ~/.cache) is followed or kept.
-    JAIL_CACHE="${AI_BWRAP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ai-bwrap}"
+    # rename, so that nothing planted at its name (a symlink, say) is
+    # followed or kept.
     MASK_EMPTY="$JAIL_CACHE/mask-empty"
     (umask 077 && mkdir -p -- "$JAIL_CACHE" &&
         tmp="$(mktemp -- "$MASK_EMPTY.XXXXXX")" && mv -fT -- "$tmp" "$MASK_EMPTY") ||

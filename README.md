@@ -96,9 +96,11 @@ Anything after the agent name that `ai-bwrap` doesn't recognize is passed straig
 
 ## What is passed through
 
-Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git` (read-only, unless `--git-rw`), `~/.gitconfig`, `~/.config/gh`, `$NVM_DIR`, `~/.pyenv`, `~/.local/bin`, `~/.npm` (rw), `~/.cargo` (rw), `/usr`, `/etc`.
+Common to every agent (read-only unless noted): `$PWD` (read-write), `$PWD/.git` (read-only, unless `--git-rw`), `~/.gitconfig`, `~/.config/gh`, `~/.npmrc`, `$NVM_DIR`, `~/.pyenv`, `~/.local/bin`, `~/.cargo/bin`, `~/.cargo/config.toml`, `~/.rustup`, `~/.bun/bin`, `~/.bun/install/global`, `/usr`, `/etc`.
 
-Each agent additionally passes through its own config/cache/state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`) and the environment variables it needs. See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
+The caches `~/.cache`, `~/.npm`, `~/.cargo/registry`, `~/.cargo/git` and `~/.bun/install/cache` are writable, but they are the sandbox's own, not yours, see [Caches](#caches).
+
+Each agent additionally passes through its own config and state (e.g. `~/.claude`, `~/.config/opencode`, `~/.grok`, `~/.gemini/antigravity-cli`) and the environment variables it needs. See the agent functions in [`ai-bwrap`](ai-bwrap) for the exact list.
 
 ### Environment
 
@@ -112,6 +114,12 @@ ENV_PASS+=( '*' )     # everything, as before
 ```
 
 Values passed this way never appear on a command line, where other users of the machine could read them with `ps`; `--env KEY=VALUE` does put its value on bwrap's command line. For Claude Code, settings can also go into the `"env"` block of `~/.claude/settings.json`, which is inside the sandbox. OpenCode keeps provider keys from `opencode auth login` in `~/.local/share/opencode`, which is passed through; a provider key that only lives in your shell needs `--env` or `ENV_PASS`.
+
+### Caches
+
+`~/.cache`, `~/.npm`, `~/.cargo/registry`, `~/.cargo/git` and `~/.bun/install/cache` in the sandbox are directories under `$AI_BWRAP_CACHE` (default `~/.cache/ai-bwrap`), shared by all sandboxes but not with the host. A cache the host builds from must not be writable from the sandbox: cargo builds the sources it once unpacked into `~/.cargo/registry/src` without checking them again, and `npx` runs what it finds in `~/.npm/_npx`. The first build in the sandbox downloads its dependencies once more.
+
+For the same reason `~/.cargo/bin`, `~/.bun/bin` and `~/.local/bin`, which are on your `PATH`, are read-only: `cargo install` or `bun add -g` do not work in the sandbox. Of `~/.cargo` only the binaries and the config come through, not `credentials.toml`. The OpenCode cache `~/.cache/opencode`, where OpenCode installs provider packages and plugins it then runs, is the sandbox's own too. More caches can be added in the config: `JAIL_CACHE_DIRS+=( go/pkg/mod .m2/repository )` (paths relative to `$HOME`).
 
 ### Masking secrets in the project
 
@@ -148,7 +156,7 @@ OPENCODE2_BIN=~/.opencode2/bin/opencode ai-bwrap oc2   # a V2 binary installed n
 
 The OpenCode installer puts either version into `~/.opencode`, so only one fits there. To keep both, install V2 elsewhere, e.g. in `~/.opencode2`, and point `OPENCODE2_BIN` at its binary. Only that file is bound into the sandbox, so it must be self-contained, as the installer's binary is; for one that needs files next to it, also bind its directory with `--ro-bind`.
 
-Both versions install the command `opencode`, so `opencode` and `opencode2` ask the binary for its version and refuse the wrong one: running V2 the V1 way would be exactly the escape described above. The version is checked inside a throwaway sandbox that sees what the agent's sandbox will see, read-only and without network, so the binary never runs with more access than in the sandbox; one installed where the sandbox cannot see it is reported right away (bind its directory with `--ro-bind`). If the binary reports no version, as a development build may, `opencode` warns and takes it for 1.x, while `opencode2` refuses it. Config, sessions and cache (`~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode`) are shared between the two agents.
+Both versions install the command `opencode`, so `opencode` and `opencode2` ask the binary for its version and refuse the wrong one: running V2 the V1 way would be exactly the escape described above. The version is checked inside a throwaway sandbox that sees what the agent's sandbox will see, read-only and without network, so the binary never runs with more access than in the sandbox; one installed where the sandbox cannot see it is reported right away (bind its directory with `--ro-bind`). If the binary reports no version, as a development build may, `opencode` warns and takes it for 1.x, while `opencode2` refuses it. Config and sessions (`~/.config/opencode`, `~/.local/share/opencode`) are shared between the two agents and with OpenCode on the host; the cache `~/.cache/opencode` is shared between the two agents, but it is the sandbox's own, see [Caches](#caches).
 
 ## Custom agents
 
@@ -182,7 +190,7 @@ EXTRA_DEV_BINDS+=( /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm )
 EXTRA_RO_BINDS+=( /sys/module/nvidia /sys/module/nvidia_uvm )
 ```
 
-The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), `EXTRA_ENV_VARS` (`KEY=VALUE` pairs, or a `NAME` to pass), `ENV_PASS` (host variables to pass, see [Environment](#environment)) and `MASK_PATHS` (see [Masking secrets](#masking-secrets-in-the-project)). An agent function appends to `AGENT_BINDS` and `ENV_PASS`. `ai-bwrap --list` shows custom agents alongside the built-ins.
+The same file can append to `EXTRA_BINDS` (read-write), `EXTRA_RO_BINDS` (read-only), `EXTRA_DEV_BINDS` (devices), `EXTRA_ENV_VARS` (`KEY=VALUE` pairs, or a `NAME` to pass), `ENV_PASS` (host variables to pass, see [Environment](#environment)), `MASK_PATHS` (see [Masking secrets](#masking-secrets-in-the-project)) and `JAIL_CACHE_DIRS` (see [Caches](#caches)). An agent function appends to `AGENT_BINDS` and `ENV_PASS`. `ai-bwrap --list` shows custom agents alongside the built-ins.
 
 ## Network
 

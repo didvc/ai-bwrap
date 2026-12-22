@@ -224,6 +224,24 @@ test_masked_directory_is_empty_and_read_only_inside() {
 }
 
 # --------------------------------------------------------------------------- #
+# Caches and toolchains
+# --------------------------------------------------------------------------- #
+
+test_caches_land_in_the_sandboxs_own_store() {
+    in_sandbox 'touch "$HOME/.cache/ai-bwrap-probe" "$HOME/.npm/ai-bwrap-probe" && echo written'
+    assert_contains "$output" "written" "the caches must be writable inside"
+    [[ -e "$AI_BWRAP_CACHE/.cache/ai-bwrap-probe" ]] || fail "~/.cache must be the sandbox's store"
+    [[ -e "$AI_BWRAP_CACHE/.npm/ai-bwrap-probe" ]] || fail "~/.npm must be the sandbox's store"
+    [[ ! -e "$HOME/.cache/ai-bwrap-probe" ]] || fail "the host's ~/.cache must be untouched"
+}
+
+test_cargo_bin_is_read_only_inside() {
+    [[ -d "$HOME/.cargo/bin" ]] || skip_test "no ~/.cargo/bin on this machine"
+    in_sandbox 'touch "$HOME/.cargo/bin/ai-bwrap-probe" 2>/dev/null && echo WRITABLE || echo readonly'
+    assert_contains "$output" "readonly" "~/.cargo/bin must not be writable"
+}
+
+# --------------------------------------------------------------------------- #
 # Git
 # --------------------------------------------------------------------------- #
 

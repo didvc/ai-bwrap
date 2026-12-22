@@ -30,8 +30,8 @@ FAILED_NAMES=()
 export AI_BWRAP_CONFIG=/nonexistent/ai-bwrap-test-config.sh
 export AI_BWRAP_GLOBAL_CONFIG_DIR=/nonexistent/ai-bwrap-test-config.d
 
-# Where the wrapper keeps files of its own, so the suite neither reads nor
-# fills the developer's ~/.cache/ai-bwrap.
+# The sandbox's own caches, so the suite neither reads nor fills the ones in
+# the developer's ~/.cache/ai-bwrap.
 AI_BWRAP_CACHE="$(mktemp -d)"
 export AI_BWRAP_CACHE
 trap 'rm -rf -- "$AI_BWRAP_CACHE"' EXIT
